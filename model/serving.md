@@ -20,7 +20,7 @@ the allow-list too.
 
 ### SERVE-3 One server per environment
 Intent: ruled 2026-11-20
-Code: deviates F8
+Code: deviates F8, F140, F141, F142
 Tests: stop_clears_a_record_whose_container_is_gone, start_refuses_while_the_engine_cannot_say_whether_a_legacy_server_runs, stop_refuses_while_the_engine_cannot_say_whether_a_legacy_server_runs, a_serve_leader_is_classified_by_start_time_and_boot, a_spawned_serve_leader_is_recognised_as_ours, stop_never_signals_the_group_of_a_gone_leader, stop_refuses_an_unverifiable_server_until_forgotten
 
 `start` launches one server and records its handle; it refuses while that
@@ -62,7 +62,7 @@ environment immutable (DEP-10).
 
 ### SERVE-7 Every backend that can serve can be listed, logged and stopped
 Intent: proposed
-Code: deviates F8, F140
+Code: deviates F8, F140, F143
 Tests: status_lists_a_server_its_engine_cannot_vouch_for
 
 `status`, `logs`, `stop` and `eval` act on a server of every backend that

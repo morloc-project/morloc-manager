@@ -351,10 +351,35 @@ refuses the language: which languages install by script is known only from
 the runtime's lang-support table. With `--no-init` the refusal never runs.
 Read.
 
-### F140 `status` can show another environment's serve record
-SERVE-7. `serve::state::running_servers` matches a running container to
-its record by environment name through `cfg::find_env_scope`, which
-prefers the local scope: a system environment served by root and shadowed
-by a local environment of the same name shows the local one's mode,
-modules and URL. Read.
+### F140 A serve's identity is not recorded, so it is mistaken for others
+SERVE-3, SERVE-7. A serve is (store, scope, env), but its container is named
+`morloc-serve-{user}-{env}` with `user` the caller even under sudo
+(`serve::current_user` prefers SUDO_USER), and `ServeHandle::Container`
+records only engine and name. So root's serve of a system env and the
+caller's own serve of a local env of that name share a name, and on one
+store (rootful docker) a name; which store a probe reaches depends on the
+euid. `status` takes the record by env name, local first, and can show the
+wrong one; its dedup of recorded serves compares names only. Matching
+cannot recover what was never recorded. Candidate fix (needs a ruling):
+name a serve after its record (`morloc-serve-system-{env}` /
+`morloc-serve-{euid user}-{env}`), record the starter's uid in the handle,
+and answer Unknown, never Absent, from a store mim cannot reach. Old records
+and old container names need a compatibility rule. Read.
+
+### F141 Starting a serve force-removes another's container of that name
+SERVE-3, F140. `serve_environment` runs `rm -f` on the derived container
+name before `run`. On a shared docker daemon, `sudo mim start` of a system
+env kills the caller's running local serve of the same env name, and the
+reverse; `clear_for_start` checks only the started scope's record. Read.
+
+### F142 `stop` from another store drops a live serve's record
+SERVE-3, F140. `stop_serve` treats Absent as "its container is gone" and
+drops the record; run as a uid whose store is not the serve's (user vs root
+under podman), the record goes while the server runs, and a same-named
+container in the caller's own store is stopped instead. Read.
+
+### F143 `logs` probes the environment's engine, not the serve's
+SERVE-7. The logs arm probes `ec.backend`'s engine for a container named in
+a handle that records its own engine, so after a backend change it looks in
+the wrong engine. Read.
 

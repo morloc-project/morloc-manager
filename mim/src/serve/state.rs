@@ -53,15 +53,8 @@ pub(crate) fn running_servers(verbose: bool) -> Vec<serve::ServeContainerInfo> {
             }
         }
     }
-    // The record is authoritative for mode, modules and URL, even under host
-    // networking, where the engine shows no port.
     for c in all_containers.iter_mut() {
-        let rt = cfg::find_env_scope(&c.env).ok().and_then(|scope| cfg::read_serve_runtime(scope, &c.env));
-        if let Some(rt) = rt {
-            c.mode = rt.mode();
-            c.modules = rt.modules_summary();
-            c.url = if rt.token_required { format!("{} (token)", rt.url()) } else { rt.url() };
-        }
+        fill_from_record(c);
     }
     for found in recorded_running_serves() {
         if !all_containers.iter().any(|c| c.name == found.name) {
@@ -69,6 +62,19 @@ pub(crate) fn running_servers(verbose: bool) -> Vec<serve::ServeContainerInfo> {
         }
     }
     all_containers
+}
+
+/// Fill in a running container's mode, modules and URL from its environment's
+/// serve record, which is authoritative for them even under host networking,
+/// where the engine shows no port. The environment's name comes from the
+/// container's, which is not a path until it is a valid environment name.
+fn fill_from_record(c: &mut serve::ServeContainerInfo) {
+    let rt = cfg::find_env_scope(&c.env).ok().and_then(|scope| cfg::read_serve_runtime(scope, &c.env));
+    if let Some(rt) = rt {
+        c.mode = rt.mode();
+        c.modules = rt.modules_summary();
+        c.url = if rt.token_required { format!("{} (token)", rt.url()) } else { rt.url() };
+    }
 }
 
 /// Serves currently running according to each environment's serve record: every
@@ -285,6 +291,39 @@ pub(crate) fn stop_by_handle(handle: &ServeHandle, verbose: bool) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A container's name, from an engine listing, is not read as a path: a
+    /// name that is no environment's reads no record.
+    #[test]
+    fn a_container_name_that_is_no_environment_reads_no_record() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        let rt = ServeRuntime {
+            mcp: Vec::new(),
+            api: Vec::new(),
+            eval: false,
+            host: "127.0.0.1".to_string(),
+            port: 8080,
+            token_required: false,
+            handle: None,
+        };
+        // `<config>/environments/../serve-runtime.json` is the scope's own dir.
+        let outside = cfg::config_dir(Scope::Local).join("serve-runtime.json");
+        std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+        std::fs::write(&outside, serde_json::to_string(&rt).unwrap()).unwrap();
+        std::fs::create_dir_all(cfg::config_dir(Scope::Local).join("environments")).unwrap();
+        let mut c = serve::ServeContainerInfo {
+            name: "morloc-serve-u-..".to_string(),
+            env: "..".to_string(),
+            ports: String::new(),
+            status: String::new(),
+            mode: "-".to_string(),
+            modules: "-".to_string(),
+            url: "-".to_string(),
+        };
+        fill_from_record(&mut c);
+        assert_eq!(c.url, "-");
+    }
 
     /// A guard before moving or deleting an env refuses when the engine
     /// cannot say whether a server is running.
