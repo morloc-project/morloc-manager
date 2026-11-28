@@ -4,6 +4,7 @@
 use crate::config as cfg;
 use crate::error::{ManagerError, Result};
 use crate::types::*;
+use crate::runner::launch;
 use crate::envspec;
 use crate::refusal::engine_arg_not_supported;
 use crate::refusal::flagfile_not_supported;
@@ -13,8 +14,6 @@ use crate::runner::native::apply_activation;
 use crate::container::require_docker_socket;
 use crate::container;
 use crate::runner::in_container::work_mount_dir;
-use crate::paths;
-use crate::paths::dev_mounts;
 use crate::selinux::volume_suffix;
 use crate::selinux::detect_selinux;
 use crate::config::flag_source;
@@ -147,7 +146,17 @@ fn container_capture_env(
     let mut extra_flags = flag_source(scope, name, flagfile)?.materialize(Phase::Run, engine);
     extra_flags.extend(engine_args.iter().cloned());
     let suffix = volume_suffix(detect_selinux());
-    let cfg = capture_config(ec, &image, &v_data_dir, cwd, suffix, extra_flags, args)?;
+    let target = launch::Target {
+        engine,
+        image: &image,
+        data_dir: &v_data_dir,
+        shm_size: Some(&ec.shm_size),
+        mount_home: ec.mount_home.as_deref(),
+        dev: ec.dev.is_some(),
+        platform: ec.oci_arch()?,
+        selinux_suffix: suffix,
+    };
+    let cfg = launch::container_config(&target, launch::Purpose::Capture { args, cwd: &cwd, flags: &extra_flags })?;
 
     if verbose {
         eprintln!("[mim] capturing in {}: {}", engine.name(), args.join(" "));
@@ -162,42 +171,6 @@ fn container_capture_env(
     Ok(stdout)
 }
 
-/// The container an envspec capture launches.
-fn capture_config(
-    ec: &EnvironmentConfig,
-    image: &str,
-    v_data_dir: &str,
-    cwd: String,
-    suffix: &str,
-    extra_flags: Vec<String>,
-    args: &[String],
-) -> Result<container::RunConfig> {
-    // HOME lives under the mounted state (oci_base_env); make it on the host side
-    // so writes do not hit ENOENT.
-    let _ = cfg::ensure_env_home(v_data_dir);
-
-    let mut cfg = container::RunConfig::new(image);
-    cfg.remove_after = true;
-    let mut mounts = vec![
-        (v_data_dir.to_string(), paths::CONTAINER_MORLOC_STATE.to_string()),
-        (cwd, paths::CONTAINER_WORK.to_string()),
-    ];
-    // A dev env's compiler is not baked into the image; it lives in the mounted
-    // dev-bin dir, so capture must mount it like run/serve.
-    if ec.dev.is_some() {
-        mounts.extend(dev_mounts(v_data_dir));
-    }
-    mounts.extend(paths::home_mount(ec.mount_home.as_deref())?);
-    cfg.bind_mounts = mounts;
-    cfg.env = paths::oci_base_env(paths::CONTAINER_MORLOC_HOME);
-    cfg.command = Some(args.to_vec());
-    cfg.work_dir = Some(paths::CONTAINER_WORK.to_string());
-    cfg.selinux_suffix = suffix.to_string();
-    cfg.shm_size = Some(ec.shm_size.clone());
-    cfg.platform = ec.oci_arch()?;
-    cfg.extra_flags = extra_flags;
-    Ok(cfg)
-}
 
 #[cfg(test)]
 mod tests {
@@ -227,7 +200,18 @@ mod tests {
                 "e".to_string(), Backend::Container(engine), "base:1".to_string(), None, None, Vec::new(), Vec::new(),
             );
             ec.arch = Some(crate::arch::Arch::X86_64);
-            let cfg = capture_config(&ec, "img:1", &d, "/home/u/proj".to_string(), ":z", flags.clone(), &args).unwrap();
+            let target = launch::Target {
+                engine,
+                image: "img:1",
+                data_dir: &d,
+                shm_size: Some(&ec.shm_size),
+                mount_home: None,
+                dev: false,
+                platform: ec.oci_arch().unwrap(),
+                selinux_suffix: ":z",
+            };
+            let purpose = launch::Purpose::Capture { args: &args, cwd: "/home/u/proj", flags: &flags };
+            let cfg = launch::container_config(&target, purpose).unwrap();
             out.push_str(&format!("== {}\n{}\n\n", engine.name(), argv_text(engine, &cfg, data.path())));
         }
         crate::testsupport::golden("launch/capture.txt", &out);

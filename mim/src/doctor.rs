@@ -1478,21 +1478,13 @@ fn check_programs_deep(
 ) {
     let image = ec.active_image();
     let state = crate::paths::CONTAINER_MORLOC_STATE;
-    // The same mounts, env and entrypoint every other container process in the
-    // environment gets. The runtime and the toolchain are mounts, not image
-    // layers, so a smoke test without them has no nexus to run.
-    let (bind_mounts, volumes) = crate::paths::base_mounts(&data_dir.to_string_lossy());
+    // The environment's installation is mounted: the runtime and the toolchain
+    // are mounts, not image layers, so a smoke test without them has no nexus
+    // to run.
     let suffix = crate::selinux::volume_suffix(crate::selinux::detect_selinux());
     let platform = ec.oci_arch().ok().flatten();
     let run = |command: Vec<String>| {
-        let mut cfg = crate::serve::env_run_config(
-            image,
-            command,
-            bind_mounts.clone(),
-            volumes.clone(),
-            suffix,
-        );
-        cfg.platform = platform;
+        let cfg = crate::serve::env_run_config(engine, image, &data_dir.to_string_lossy(), command, suffix, platform)?;
         if verbose {
             if let Ok(args) = crate::container::run_argv(engine, &cfg) {
                 eprintln!("[mim] {} {}", engine_executable(engine), args.join(" "));

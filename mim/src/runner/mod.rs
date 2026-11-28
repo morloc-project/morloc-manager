@@ -10,6 +10,7 @@
 
 pub mod capture;
 pub mod in_container;
+pub mod launch;
 pub mod native;
 
 use crate::environment;

@@ -4,6 +4,7 @@
 use crate::config as cfg;
 use crate::error::{ManagerError, Result};
 use crate::types::*;
+use crate::runner::launch;
 use crate::langsupport;
 use crate::arch;
 use crate::provision;
@@ -23,7 +24,6 @@ use crate::requirements::check_runtime_bindings;
 use crate::materialize::store::record_abi_lock_or_warn;
 use crate::materialize::is_populated;
 use crate::envagent;
-use crate::paths::base_mounts;
 use crate::selinux::volume_suffix;
 use crate::selinux::detect_selinux;
 use crate::requirements::script_provisioned_langs;
@@ -416,7 +416,7 @@ fn materialize_container_env(
             ));
         }
     }
-    let cfg = materialize_config(target, image, &v_data_dir, script, volume_suffix(detect_selinux()));
+    let cfg = materialize_config(target, image, &v_data_dir, script, volume_suffix(detect_selinux()))?;
     let (status, _out, stderr) = crate::container::container_run(engine, &cfg)?;
     if !status.success() {
         let what = if build_runtime { "pixi install + morloc init" } else { "pixi install" };
@@ -444,30 +444,18 @@ fn materialize_config(
     v_data_dir: &str,
     script: String,
     selinux_suffix: &str,
-) -> crate::container::RunConfig {
-    let (bind_mounts, volumes) = base_mounts(v_data_dir);
-    crate::container::RunConfig {
-        image: image.to_string(),
-        bind_mounts,
-        volumes,
-        ports: Vec::new(),
-        publish_host: None,
-        network: None,
-        env: paths::oci_base_env(paths::CONTAINER_MORLOC_HOME),
-        secret_env: Vec::new(),
-        read_only: false,
-        interactive: false,
-        remove_after: true,
-        name: None,
+) -> Result<crate::container::RunConfig> {
+    let t = launch::Target {
+        engine: target.engine,
+        image,
+        data_dir: v_data_dir,
         shm_size: None,
-        command: Some(vec!["bash".to_string(), "-c".to_string(), script]),
-        work_dir: Some(paths::CONTAINER_PIXI_DIR.to_string()),
-        selinux_suffix: selinux_suffix.to_string(),
-        label_disable: false,
-        hardened: false,
-        extra_flags: Vec::new(),
+        mount_home: None,
+        dev: false,
         platform: target.platform(),
-    }
+        selinux_suffix,
+    };
+    launch::container_config(&t, launch::Purpose::Materialize { script })
 }
 
 /// First 16 hex chars of the SHA-256 of `data` -- a stable short digest.
@@ -730,7 +718,7 @@ mod tests {
         let mut out = String::new();
         for engine in [ContainerEngine::Podman, ContainerEngine::Docker, ContainerEngine::Apptainer] {
             let target = arch::ContainerTarget { engine, arch: arch::Arch::X86_64 };
-            let cfg = materialize_config(target, "img:1", &d, "set -e\necho build".to_string(), ":z");
+            let cfg = materialize_config(target, "img:1", &d, "set -e\necho build".to_string(), ":z").unwrap();
             out.push_str(&format!("== {}\n{}\n\n", engine.name(), argv_text(engine, &cfg, data.path())));
         }
         crate::testsupport::golden("launch/materialize.txt", &out);

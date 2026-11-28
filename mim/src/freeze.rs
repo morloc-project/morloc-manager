@@ -146,8 +146,7 @@ pub fn freeze_environment(
     // them probes an empty directory. HOME is under the state mount too, and is
     // created host-side so a program touching it does not hit ENOENT.
     let _ = config::ensure_env_home(v_data_dir);
-    let (bind_mounts, volumes) = crate::paths::base_mounts(v_data_dir);
-    crate::serve::validate_programs(engine, env_image, platform, &programs, bind_mounts, volumes, verbose)?;
+    crate::serve::validate_programs(engine, env_image, platform, &programs, Some(v_data_dir), verbose)?;
 
     let paths = frozen_paths(Path::new(v_data_dir))?;
     for rel in &paths {
@@ -248,7 +247,7 @@ pub fn freeze_environment(
     if flavor == Flavor::Slim {
         check_linkage(engine, tag, platform, verbose)?;
     }
-    crate::serve::validate_programs(engine, tag, platform, &programs, Vec::new(), Vec::new(), verbose)?;
+    crate::serve::validate_programs(engine, tag, platform, &programs, None, verbose)?;
     if let Some(path) = save_to {
         eprintln!("Saving {tag} to {path}...");
         crate::container::save_image(engine, tag, path)

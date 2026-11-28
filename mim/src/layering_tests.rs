@@ -459,3 +459,48 @@ fn a_lost_continuation_is_told_from_alignment() {
     assert!(!has_lost_continuation(r#"println!("    {label:<6}      {}", flags)"#));
     assert!(has_lost_continuation(r#"format!("a \"quoted\" word      and the rest")"#));
 }
+
+/// RUN-1: every process mim launches into an environment's container is
+/// built by `runner::launch`, so what such a process gets is decided in one
+/// place. The others build a container that is not a process in an
+/// environment, and each is named here with what it is. This counts
+/// constructions in the source text: a launch built by cloning another and
+/// changing it is not seen.
+const CONTAINER_BUILDERS: &[(&str, usize, &str)] = &[
+    ("runner/launch.rs", 1, "every process in an environment"),
+    ("container.rs", 2, "copying a volume; handing files back to the caller"),
+    ("environment.rs", 1, "asking an image for its morloc version"),
+    ("requirements.rs", 1, "probing a base image before it is built on"),
+    ("freeze.rs", 1, "the linkage check of a frozen image, which stands alone"),
+    ("doctor.rs", 1, "the ldd probe of the toolchain prefix alone"),
+    ("serve/mod.rs", 1, "validating a frozen image, which stands alone"),
+];
+
+#[test]
+fn every_environment_container_is_built_by_launch() {
+    let mut actual: Vec<(String, usize)> = Vec::new();
+    for (path, lines) in production_sources() {
+        let text: String = lines.iter().map(|(_, l)| format!("{l}\n")).collect();
+        let code = code_only(&text);
+        let full_literals = code.matches("RunConfig {").count() - code.matches("struct RunConfig {").count()
+            - code.matches("impl RunConfig {").count();
+        let n = code.matches("RunConfig::new(").count().max(full_literals);
+        if n > 0 {
+            actual.push((src_relative(&path), n));
+        }
+    }
+    let mut problems = Vec::new();
+    for (file, n) in &actual {
+        match CONTAINER_BUILDERS.iter().find(|(f, _, _)| f == file) {
+            Some((_, allowed, _)) if allowed == n => {}
+            Some((_, allowed, _)) => problems.push(format!("{file}: {n} containers built, {allowed} listed")),
+            None => problems.push(format!("{file}: builds {n} container(s); a process in an environment is built by runner::launch")),
+        }
+    }
+    for (file, _, _) in CONTAINER_BUILDERS {
+        if !actual.iter().any(|(f, _)| f == file) {
+            problems.push(format!("{file}: builds no container; remove it from the list"));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}

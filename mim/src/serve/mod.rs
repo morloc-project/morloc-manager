@@ -16,7 +16,7 @@ use crate::container::{
     exit_code_to_int, RunConfig,
 };
 use crate::arch::Arch;
-use crate::paths::{CONTAINER_MORLOC_HOME, CONTAINER_MORLOC_STATE, home_mount, container_path, oci_base_env};
+use crate::paths::{CONTAINER_MORLOC_HOME, CONTAINER_MORLOC_STATE, container_path, oci_base_env};
 use crate::error::{ManagerError, Result};
 use crate::types::*;
 
@@ -84,7 +84,7 @@ pub fn serve_environment(
 
     let suffix = crate::selinux::volume_suffix(crate::selinux::detect_selinux());
     let cfg = serve_run_config(
-        image, data_dir, container_name, ports, publish_host, network, extra_flags, shm_size,
+        engine, image, data_dir, container_name, ports, publish_host, network, extra_flags, shm_size,
         user_env, secret_env, command, mount_home, suffix, platform,
     )?;
 
@@ -382,6 +382,7 @@ pub fn find_running_serve_containers(engine: ContainerEngine) -> Vec<String> {
 /// PATH and without an interpreter for any pool.
 #[allow(clippy::too_many_arguments)]
 fn serve_run_config(
+    engine: ContainerEngine,
     image: &str,
     data_dir: &str,
     container_name: &str,
@@ -397,48 +398,27 @@ fn serve_run_config(
     selinux_suffix: &str,
     platform: Option<Arch>,
 ) -> Result<RunConfig> {
-    let mut cfg = RunConfig::new(image);
-    cfg.platform = platform;
-    cfg.read_only = true;
-    cfg.remove_after = false;
-    cfg.name = Some(container_name.to_string());
-    cfg.ports = ports.to_vec();
-    cfg.publish_host = publish_host.map(str::to_string);
-    cfg.network = network.map(str::to_string);
-    let mh = CONTAINER_MORLOC_HOME;
-    let (binds, volumes) = crate::paths::base_mounts(data_dir);
-    // RUN-1: a server runs as container root under rootless docker, so it
-    // holds no capability.
-    cfg.hardened = true;
-    cfg.bind_mounts = binds;
-    cfg.volumes = volumes;
-    // A host-mounted home shadows the env-owned one for served daemons too, so a
-    // program reading `~/.config` sees the same home as `mim shell`.
-    cfg.bind_mounts.extend(home_mount(mount_home)?);
-    // On an SELinux host a bind mount is readable from the container only once
-    // relabelled; the run path asks for that on every mount it makes, and these
-    // are the same directories.
-    cfg.selinux_suffix = selinux_suffix.to_string();
-    // Docker/podman run as the host UID without mounting the host $HOME; pool
-    // daemons may touch $HOME (matplotlib config, R tempdir), so oci_base_env
-    // points it at a writable, mounted target ($MORLOC_STATE/home). Create it on
-    // the host bind-mount side so those writes do not hit ENOENT.
-    let _ = crate::config::ensure_env_home(data_dir);
-    cfg.env = oci_base_env(mh);
-    // A served container is IMMUTABLE: its runtime prefix is read-only (see
-    // `cfg.read_only = true` above) and its language set is fixed at image-build
-    // time. Mark it so the in-env build hook refuses on-demand language
-    // provisioning (which would need to write the runtime) with an actionable
-    // "rebuild the image with --lang X" message. The pliable `run` path (writable,
-    // persistent runtime mount) is NOT marked, so on-demand works there.
-    cfg.env.push(("MORLOC_IMMUTABLE".to_string(), "1".to_string()));
-    cfg.env.extend(user_env.iter().cloned());
-    cfg.secret_env = secret_env.to_vec();
-    cfg.command = Some(command.to_vec());
-    cfg.shm_size = shm_size.clone();
-    cfg.extra_flags = vec!["-d".to_string()];
-    cfg.extra_flags.extend(extra_flags.iter().cloned());
-    Ok(cfg)
+    let target = crate::runner::launch::Target {
+        engine,
+        image,
+        data_dir,
+        shm_size: shm_size.as_deref(),
+        mount_home,
+        dev: false,
+        platform,
+        selinux_suffix,
+    };
+    let serve = crate::runner::launch::Serve {
+        name: container_name,
+        ports,
+        publish_host,
+        network,
+        secret_env,
+        command,
+        user_env,
+        flags: extra_flags,
+    };
+    crate::runner::launch::container_config(&target, crate::runner::launch::Purpose::Serve(serve))
 }
 
 // ======================================================================
@@ -452,8 +432,7 @@ pub fn validate_programs(
     image: &str,
     platform: Option<Arch>,
     programs: &[ProgramEntry],
-    bind_mounts: Vec<(String, String)>,
-    volumes: Vec<(String, String)>,
+    data_dir: Option<&str>,
     verbose: bool,
 ) -> Result<()> {
     if programs.is_empty() {
@@ -463,9 +442,7 @@ pub fn validate_programs(
     let suffix = crate::selinux::volume_suffix(crate::selinux::detect_selinux());
     let mut any_failed = false;
     for prog in programs {
-        let mut cfg =
-            program_help_config(image, &prog.name, bind_mounts.clone(), volumes.clone(), suffix);
-        cfg.platform = platform;
+        let cfg = program_help_config(engine, image, &prog.name, data_dir, suffix, platform)?;
         if verbose {
             let exe = engine_executable(engine);
             let args = crate::container::run_argv(engine, &cfg)?;
@@ -489,45 +466,54 @@ pub fn validate_programs(
     Ok(())
 }
 
-/// A one-shot container in the environment, running `command`: the same
-/// mounts, env and entrypoint every other process in the environment gets.
+/// A one-shot container in the environment, running `command` with its
+/// installation mounted, the base variables and the image's entrypoint.
 /// `selinux_suffix` is the caller's relabel decision for the bind mounts.
 pub(crate) fn env_run_config(
+    engine: ContainerEngine,
     image: &str,
+    data_dir: &str,
     command: Vec<String>,
-    bind_mounts: Vec<(String, String)>,
-    volumes: Vec<(String, String)>,
     selinux_suffix: &str,
-) -> RunConfig {
-    RunConfig {
-        bind_mounts,
-        volumes,
-        command: Some(command),
-        env: oci_base_env(CONTAINER_MORLOC_HOME),
-        selinux_suffix: selinux_suffix.to_string(),
-        ..RunConfig::new(image)
-    }
+    platform: Option<Arch>,
+) -> Result<RunConfig> {
+    let target = crate::runner::launch::Target {
+        engine,
+        image,
+        data_dir,
+        shm_size: None,
+        mount_home: None,
+        dev: false,
+        platform,
+        selinux_suffix,
+    };
+    crate::runner::launch::container_config(&target, crate::runner::launch::Purpose::Check { command })
 }
 
-/// The container a program is validated in. A launcher is `exec morloc-nexus
-/// ...`, found through PATH, and MORLOC_HOME/bin is on PATH only because
-/// `oci_base_env` puts it there -- the base image cannot bake it, since in a
-/// pliable environment it is a run-time mount.
+/// The container a program is validated in: in the environment at `data_dir`,
+/// or, with none, in a frozen image that must stand alone (FRZ-1). A launcher
+/// is `exec morloc-nexus ...`, found through PATH, and MORLOC_HOME/bin is on
+/// PATH only because `oci_base_env` puts it there -- the base image cannot
+/// bake it, since in a pliable environment it is a run-time mount.
 pub(crate) fn program_help_config(
+    engine: ContainerEngine,
     image: &str,
     program: &str,
-    bind_mounts: Vec<(String, String)>,
-    volumes: Vec<(String, String)>,
+    data_dir: Option<&str>,
     selinux_suffix: &str,
-) -> RunConfig {
-    let exe_path = format!("{CONTAINER_MORLOC_HOME}/bin/{program}");
-    env_run_config(
-        image,
-        vec![exe_path, "--help".to_string()],
-        bind_mounts,
-        volumes,
-        selinux_suffix,
-    )
+    platform: Option<Arch>,
+) -> Result<RunConfig> {
+    let command = vec![format!("{CONTAINER_MORLOC_HOME}/bin/{program}"), "--help".to_string()];
+    match data_dir {
+        Some(d) => env_run_config(engine, image, d, command, selinux_suffix, platform),
+        None => Ok(RunConfig {
+            command: Some(command),
+            env: oci_base_env(CONTAINER_MORLOC_HOME),
+            selinux_suffix: selinux_suffix.to_string(),
+            platform,
+            ..RunConfig::new(image)
+        }),
+    }
 }
 
 // ======================================================================
@@ -868,7 +854,7 @@ mod tests {
         let mut out = String::new();
         for engine in [ContainerEngine::Podman, ContainerEngine::Docker] {
             let cfg = serve_run_config(
-                "img:1", &d, "morloc-serve-u-e", &[(8080, 8080)], Some("127.0.0.1"), None, &flags,
+                engine, "img:1", &d, "morloc-serve-u-e", &[(8080, 8080)], Some("127.0.0.1"), None, &flags,
                 &Some("2g".to_string()), &user, &secret, &command, None, ":z", Some(Arch::X86_64),
             )
             .unwrap();
@@ -877,12 +863,22 @@ mod tests {
         let mounted_home = format!("{d}/mounted-home");
         std::fs::create_dir_all(&mounted_home).unwrap();
         let cfg = serve_run_config(
-            "img:1", &d, "morloc-serve-u-e", &[(8080, 8080)], None, Some("host"), &[], &None, &[], &[], &command,
+            ContainerEngine::Podman, "img:1", &d, "morloc-serve-u-e", &[(8080, 8080)], None, Some("host"), &[], &None, &[], &[], &command,
             Some(&mounted_home), "", None,
         )
         .unwrap();
         out.push_str(&format!(
             "== serve, host network, mounted home (podman)\n{}\n\n",
+            argv_text(ContainerEngine::Podman, &cfg, data.path())
+        ));
+        let cfg = program_help_config(ContainerEngine::Podman, "img:1", "dna", Some(&d), ":z", Some(Arch::X86_64)).unwrap();
+        out.push_str(&format!(
+            "== a program's --help, as freeze and doctor check it (podman)\n{}\n\n",
+            argv_text(ContainerEngine::Podman, &cfg, data.path())
+        ));
+        let cfg = program_help_config(ContainerEngine::Podman, "frozen:1", "dna", None, "", None).unwrap();
+        out.push_str(&format!(
+            "== a program's --help in a frozen image (podman)\n{}\n\n",
             argv_text(ContainerEngine::Podman, &cfg, data.path())
         ));
         let argv = apptainer_serve_argv("img.sif", &d, "morloc-serve-u-e", &flags, &user, &command);
@@ -903,7 +899,7 @@ mod tests {
         let secret = vec![("MORLOC_MCP_TOKEN".to_string(), "tok-123".to_string())];
         let cmd = vec!["morloc-nexus".to_string()];
         let cfg = serve_run_config(
-            "img", &data_dir, "n", &[(8080, 8080)], None, None, &[], &None, &[], &secret, &cmd,
+            ContainerEngine::Podman, "img", &data_dir, "n", &[(8080, 8080)], None, None, &[], &None, &[], &secret, &cmd,
             None, "", None,
         )
         .unwrap();
@@ -918,7 +914,7 @@ mod tests {
         let data_dir = tmp.path().to_string_lossy().to_string();
         let cmd = vec!["morloc-nexus".to_string(), "router".to_string()];
         let cfg = serve_run_config(
-            "img", &data_dir, "morloc-serve-dev", &[(8080, 8080)], None, None, &[], &None, &[],
+            ContainerEngine::Podman, "img", &data_dir, "morloc-serve-dev", &[(8080, 8080)], None, None, &[], &None, &[],
             &[], &cmd, None, ":z", None,
         )
         .unwrap();
@@ -963,8 +959,7 @@ mod tests {
     /// `morloc-nexus: not found` for a program that works everywhere else.
     #[test]
     fn validation_runs_a_program_with_the_runtime_on_path() {
-        let binds = vec![("/host/env/runtime".to_string(), CONTAINER_MORLOC_HOME.to_string())];
-        let cfg = program_help_config("img", "dna", binds, Vec::new(), ":z");
+        let cfg = program_help_config(ContainerEngine::Podman, "img", "dna", Some("/host/env"), ":z", None).unwrap();
         let path = cfg
             .env
             .iter()
