@@ -5,12 +5,6 @@ items cite these as `Code: deviates F<n>`.
 
 ## Needs a ruling
 
-### F145 Native launches leak the caller's ambient variables
-RUN-5. Native serve (runner/native.rs native_serve) inherits the caller's
-`_MORLOC_*`, so a serve started from inside env A carries A's hook and
-store. Native `mim run -- morloc init` sets no `MORLOC_BIN_LINK=off` and
-links into ~/.local/bin (PROV-5, see F96). Read, not reproduced.
-
 ### F146 `mim start --force` stops the running server before validating
 SERVE-3. The start arm calls `clear_for_start` before `resolve_serve_spec`,
 env-var collection, the auth refusal and port selection, so a start those
@@ -81,14 +75,6 @@ envspec reaches this path.
   network? (`locate_pixi` never downloads.)
 - `demos` never matches a `-local` env version, so it always falls back to
   the latest release.
-
-### F136 A native launch inherits the caller's `MORLOC_STATE`
-Native launches set `MORLOC_HOME` but leave `MORLOC_STATE` alone. Run from
-inside a container env (whose image bakes `MORLOC_STATE=/opt/morloc-state`),
-a native env's builds and Rust cache go to the outer env's state. Does
-DEP-13 intend that inheritance? Read.
-
-## Needs design (model first)
 
 ### F3 Configuration-only changes are not serialized
 ENV-8. The manager takes the environment lock (DEP-4) around its solves,
@@ -263,7 +249,8 @@ has no agent check. Read, not reproduced.
 PROV-5. Apptainer exports MORLOC_BIN_LINK_DIR under the host home, which
 the agent's `morloc init` honors; neither apptainer nor native init sets
 CARGO_HOME, so cargo's registry may land in `~/.cargo` unless the rust
-activation sets it. Read, not reproduced.
+activation sets it. A native `mim run -- morloc init` sets no
+`MORLOC_BIN_LINK=off`, so it links into `~/.local/bin`. Read, not reproduced.
 
 ### F99 run does not always use the user's directory
 RUN-1. Apptainer puts a host-wide link dir ahead of the env's programs on

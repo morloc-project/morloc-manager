@@ -45,7 +45,7 @@ worlds never mix compiler flags or library paths.
 
 ### RUN-5 Only declared variables cross into a container
 Intent: proposed
-Code: deviates F101, F145
+Code: deviates F101
 
 A container sees the host's environment variables only as named with
 `--env-var` or `--env-file`. Extra engine flags come from the environment's
@@ -85,3 +85,14 @@ colors `ls` and `grep`, sets a short prompt behind the environment tag,
 and prints a greeting naming the environment and its morloc version. The
 user's copy of the default is `bashrc` in mim's config dir, written from
 the built-in on first use and read on every launch.
+
+### RUN-8 A native launch's variables are its own
+Intent: ruled 2026-11-28
+Code: conforms 2026-11-28
+Tests: a_native_launch_takes_none_of_mims_variables_from_its_caller, a_native_serve_sees_its_environment_and_the_callers_overrides, native_run_launches_are_unchanged
+
+A native launch sets `MORLOC_HOME` and `MORLOC_STATE` to the environment's
+data dir, and sets or removes each variable mim manages (`MORLOC_BIN_LINK`
+and every `_MORLOC_` variable); none of them is taken from the caller. Only
+`-e` overrides them. A build under another state (DEP-13) sets
+`MORLOC_STATE` after the launch.

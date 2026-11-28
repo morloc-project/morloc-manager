@@ -50,13 +50,38 @@ pub(crate) fn native_command(
     cwd: &std::path::Path,
     force_path: Option<&str>,
 ) -> Command {
-    morloc_deps::sandbox::command(
+    let mut cmd = morloc_deps::sandbox::command(
         fhs_wrapper.map(std::path::Path::new),
         program,
         args,
         Some(cwd),
         force_path,
-    )
+    );
+    clear_managed(&mut cmd, std::env::vars_os().map(|(k, _)| k));
+    cmd
+}
+
+/// RUN-8: a variable mim manages in a native launch, which is set or removed
+/// for it and never taken from the caller.
+fn is_managed(name: &str) -> bool {
+    name.starts_with("_MORLOC_")
+        || [crate::envvars::HOME, crate::envvars::STATE, crate::envvars::BIN_LINK].contains(&name)
+}
+
+/// Remove from what `cmd` inherits, of the `inherited` names, those mim
+/// manages.
+fn clear_managed(cmd: &mut Command, inherited: impl IntoIterator<Item = std::ffi::OsString>) {
+    for name in inherited {
+        if name.to_str().is_some_and(is_managed) {
+            cmd.env_remove(name);
+        }
+    }
+}
+
+/// RUN-8: a native launch's home and state are both the environment's data dir.
+pub(crate) fn set_env_home(cmd: &mut Command, data_dir: &std::path::Path) {
+    cmd.env(crate::envvars::HOME, data_dir);
+    cmd.env(crate::envvars::STATE, data_dir);
 }
 
 /// Apply a captured activation env-map to a `Command`, over the inherited
@@ -249,8 +274,33 @@ fn native_run_command(
     Ok(cmd)
 }
 
-/// What a native `run` or `shell` exports, besides the activation and the
-/// caller's `-e`: MORLOC_HOME, the managed-env markers as a unit (the
+/// RUN-8: what a native serve's process sees: the activation, the native
+/// exports, SERVE-6's immutability, then the caller's `-e`, less any serve
+/// credential.
+fn serve_env(
+    cmd: &mut Command,
+    scope: Scope,
+    env_name: &str,
+    data_dir: &std::path::Path,
+    runtime: &NativeRuntime,
+    user_env: &[(String, String)],
+) -> Result<()> {
+    apply_activation(cmd, &runtime.activation_env);
+    let hook = provision::mim_agent_for_host(scope)?;
+    for (k, v) in native_exports(env_name, data_dir, runtime, &hook, locate_pixi(scope).as_deref()) {
+        cmd.env(k, v);
+    }
+    // SERVE-6: the build hook refuses to provision into a served environment.
+    cmd.env(crate::envvars::IMMUTABLE, crate::envvars::ON);
+    for (k, v) in user_env {
+        cmd.env(k, v);
+    }
+    scrub_serve_auth(cmd);
+    Ok(())
+}
+
+/// What a native launch exports, besides the activation and the caller's
+/// `-e` (RUN-8): MORLOC_HOME and MORLOC_STATE, the managed-env markers as a unit (the
 /// compiler never sees _MORLOC_ENV without a hook), RUN-6's strict conda and
 /// the pixi binary.
 pub(crate) fn native_exports(
@@ -261,7 +311,8 @@ pub(crate) fn native_exports(
     pixi: Option<&std::path::Path>,
 ) -> Vec<(String, String)> {
     let morloc_bin = runtime.morloc_bin.clone().unwrap_or_else(|| std::path::PathBuf::from("morloc"));
-    let mut v = vec![(crate::envvars::HOME.to_string(), data_dir.display().to_string())];
+    let dir = data_dir.display().to_string();
+    let mut v = vec![(crate::envvars::HOME.to_string(), dir.clone()), (crate::envvars::STATE.to_string(), dir)];
     v.extend(managed_env_vars(env_name, data_dir, &morloc_bin, hook));
     v.push((crate::envvars::STRICT_CONDA.to_string(), crate::envvars::ON.to_string()));
     if let Some(pixi) = pixi {
@@ -371,12 +422,7 @@ fn native_serve(
     let mut cmd = native_command(
         fhs_w, &program, &args_os, &data_dir, activation_path(&runtime.activation_env),
     );
-    apply_activation(&mut cmd, &runtime.activation_env);
-    cmd.env(crate::envvars::HOME, &mh);
-    for (k, v) in user_env {
-        cmd.env(k, v);
-    }
-    scrub_serve_auth(&mut cmd);
+    serve_env(&mut cmd, scope, env_name, &data_dir, &runtime, user_env)?;
     if let Some(t) = &token {
         cmd.env(crate::envvars::MCP_TOKEN, t);
     }
@@ -437,6 +483,56 @@ fn native_router_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RUN-8, SERVE-6: a native serve sees the env's home and state, mim's
+    /// markers and immutability, and the caller's `-e` last.
+    #[test]
+    fn a_native_serve_sees_its_environment_and_the_callers_overrides() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        let runtime = NativeRuntime {
+            activation_env: vec![("PATH".to_string(), "/env/bin".to_string())],
+            manager_version: None,
+            morloc_bin: None,
+            fhs_wrapper: None,
+            stale_capture: false,
+        };
+        let mut cmd = Command::new("/bin/true");
+        let user = [("MORLOC_STATE".to_string(), "/mine".to_string()), ("X".to_string(), "1".to_string())];
+        serve_env(&mut cmd, Scope::Local, "e", std::path::Path::new("/env"), &runtime, &user).unwrap();
+        let get = |k: &str| {
+            cmd.get_envs().find(|(n, _)| *n == k).and_then(|(_, v)| v).map(|v| v.to_string_lossy().into_owned())
+        };
+        assert_eq!(get("MORLOC_HOME").as_deref(), Some("/env"));
+        assert_eq!(get("MORLOC_STATE").as_deref(), Some("/mine"), "-e wins");
+        assert_eq!(get("_MORLOC_ENV").as_deref(), Some("e"));
+        assert_eq!(get("_MORLOC_IMMUTABLE").as_deref(), Some("on"));
+        assert_eq!(get("PATH").as_deref(), Some("/env/bin"));
+        assert_eq!(get("X").as_deref(), Some("1"));
+    }
+
+    /// RUN-8: a native launch takes none of mim's variables from its caller:
+    /// its home and state are the environment's, and the rest are its own or
+    /// absent. A user's tuning variable passes through.
+    #[test]
+    fn a_native_launch_takes_none_of_mims_variables_from_its_caller() {
+        let inherited = ["MORLOC_STATE", "MORLOC_HOME", "MORLOC_BIN_LINK", "_MORLOC_ENV", "_MORLOC_X", "MORLOC_TRACE", "PATH"];
+        let mut cmd = Command::new("/bin/true");
+        clear_managed(&mut cmd, inherited.iter().map(std::ffi::OsString::from));
+        set_env_home(&mut cmd, std::path::Path::new("/env"));
+        let envs: Vec<(String, Option<String>)> = cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
+            .collect();
+        let get = |k: &str| envs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        assert_eq!(get("MORLOC_STATE"), Some(Some("/env".to_string())));
+        assert_eq!(get("MORLOC_HOME"), Some(Some("/env".to_string())));
+        for removed in ["MORLOC_BIN_LINK", "_MORLOC_ENV", "_MORLOC_X"] {
+            assert_eq!(get(removed), Some(None), "{removed}");
+        }
+        assert_eq!(get("MORLOC_TRACE"), None, "a user's variable is left as it is");
+        assert_eq!(get("PATH"), None);
+    }
 
     /// RUN-3: a native command that fails is an error carrying its status,
     /// a signal's as 128 plus its number; the run does not end the process.

@@ -77,7 +77,7 @@ fn native_bindings_check_command(
     let args: Vec<std::ffi::OsString> = vec!["init".into(), "--check".into()];
     let mut cmd = native_command(fhs_wrapper, morloc_bin, &args, env_dir, activation_path(activation));
     apply_activation(&mut cmd, activation);
-    cmd.env(crate::envvars::HOME, env_dir);
+    crate::runner::native::set_env_home(&mut cmd, env_dir);
     cmd
 }
 
@@ -97,7 +97,7 @@ fn native_init_command(
     }
     let mut cmd = native_command(fhs_wrapper, morloc_bin, &args, env_dir, activation_path(activation));
     apply_activation(&mut cmd, activation);
-    cmd.env(crate::envvars::HOME, env_dir);
+    crate::runner::native::set_env_home(&mut cmd, env_dir);
     // Build shims in STRICT conda mode: select ONLY tools from the env's conda
     // prefix (never a stray host python/R on PATH), so a shim is ABI-coherent with
     // the env's interpreter, and a build failure aborts init loudly. The activation

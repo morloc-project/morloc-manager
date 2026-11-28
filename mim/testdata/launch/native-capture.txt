@@ -6,4 +6,5 @@ env A=activation
 env CC=/prefix/bin/cc
 env CONDA_PREFIX=/prefix
 env MORLOC_HOME=$DATA
+env MORLOC_STATE=$DATA
 env PATH=/prefix/bin:/usr/bin

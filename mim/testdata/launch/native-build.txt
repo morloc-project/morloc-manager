@@ -10,6 +10,7 @@ env CONDA_PREFIX=/prefix
 env MORLOC_BIN_LINK=off
 env MORLOC_HOME=$DATA
 env MORLOC_RUNTIME_DIR=$DATA/runtimes/0.1.0/runtime
+env MORLOC_STATE=$DATA
 env PATH=/prefix/bin:/usr/bin
 env _MORLOC_STRICT_CONDA=on
 
@@ -24,6 +25,7 @@ env CONDA_PREFIX=/prefix
 env MORLOC_BIN_LINK=off
 env MORLOC_HOME=$DATA
 env MORLOC_RUNTIME_DIR=$DATA/runtimes/0.1.0/runtime
+env MORLOC_STATE=$DATA
 env PATH=/prefix/bin:/usr/bin
 env _MORLOC_STRICT_CONDA=on
 
@@ -35,5 +37,6 @@ env A=activation
 env CC=/prefix/bin/cc
 env CONDA_PREFIX=/prefix
 env MORLOC_HOME=$DATA
+env MORLOC_STATE=$DATA
 env PATH=/prefix/bin:/usr/bin
 

@@ -285,8 +285,8 @@ fn morloc_home() -> Result<PathBuf, DepsError> {
 /// Whether this environment is immutable (served or frozen): its language set is
 /// fixed at build time and its runtime prefix is read-only, so on-demand
 /// provisioning must be refused. Signalled by the manager via `_MORLOC_IMMUTABLE`
-/// (an ENV-3 boolean; any other value is an error). A native or pliable (writable) container
-/// environment leaves it unset.
+/// (an ENV-3 boolean; any other value is an error). A pliable environment,
+/// native or container, leaves it unset outside a serve.
 fn env_is_immutable() -> Result<bool, DepsError> {
     crate::envvars::bool_var(crate::envvars::IMMUTABLE, false).map_err(DepsError::Env)
 }
@@ -995,7 +995,7 @@ mod tests {
         let own = hook_context(vars(&[(crate::envvars::ENV_STORE, &store), (crate::envvars::STATE, &spelled)])).unwrap();
         assert_eq!(own.foreign_state, None);
 
-        // Natively MORLOC_STATE is unset and the state is MORLOC_HOME.
+        // With MORLOC_STATE unset, the state is MORLOC_HOME.
         let native = hook_context(vars(&[(crate::envvars::ENV_STORE, &store), (crate::envvars::HOME, &store)])).unwrap();
         assert_eq!(native.foreign_state, None);
         assert_eq!(native.ctx.pixi_dir(), store.join("pixi"));

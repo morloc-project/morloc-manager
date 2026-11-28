@@ -144,4 +144,4 @@ scratch build under its program name qualified by a digest of that state's
 canonical path, even with `--installed`. The state is the compiler's:
 `MORLOC_STATE`, else `MORLOC_HOME`, else `$HOME/.local/share/morloc`. It never replaces a program installed in
 the environment, it does not replace that program's scratch builds, and
-`clean --uninstalled` drops it.
+`clean --uninstalled` drops it. A launch's state is its environment's store (RUN-8).

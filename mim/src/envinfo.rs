@@ -190,8 +190,6 @@ pub(crate) fn info_env_exports(
     engine: Option<ContainerEngine>,
 ) -> Vec<(String, String)> {
     match engine {
-        // MORLOC_STATE is not exported natively: the nexus defaults it to
-        // MORLOC_HOME.
         None => {
             let runtime = cfg::read_native_runtime(scope, name).unwrap_or(NativeRuntime {
                 activation_env: Vec::new(),

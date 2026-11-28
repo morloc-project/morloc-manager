@@ -17,6 +17,7 @@ Folders (host):
 
 Environment (exported into run/serve):
   MORLOC_HOME=$HOME/data/morloc/environments/n
+  MORLOC_STATE=$HOME/data/morloc/environments/n
   _MORLOC_ENV=n
   _MORLOC_ENV_STORE=$HOME/data/morloc/environments/n
   _MORLOC_BUILD_HOOK=$MIM
@@ -47,6 +48,7 @@ exit: 0
   },
   "environment": {
     "MORLOC_HOME": "$HOME/data/morloc/environments/n",
+    "MORLOC_STATE": "$HOME/data/morloc/environments/n",
     "_MORLOC_BIN": "morloc",
     "_MORLOC_BUILD_HOOK": "$MIM",
     "_MORLOC_ENV": "n",
