@@ -20,7 +20,7 @@ the allow-list too.
 
 ### SERVE-3 One server per environment
 Intent: ruled 2026-11-20
-Code: deviates F8
+Code: deviates F8, F123
 Tests: stop_clears_a_record_whose_container_is_gone, a_serve_leader_is_classified_by_start_time_and_boot, a_spawned_serve_leader_is_recognised_as_ours, stop_never_signals_the_group_of_a_gone_leader, stop_refuses_an_unverifiable_server_until_forgotten
 
 `start` launches one server and records its handle; it refuses while that

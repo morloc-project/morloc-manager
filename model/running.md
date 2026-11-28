@@ -2,7 +2,7 @@
 
 ### RUN-1 A command runs with the environment's installation and the user's directory
 Intent: ruled 2026-11-20
-Code: deviates F66, F99
+Code: deviates F66, F99, F124
 Tests: the_container_user_is_the_caller_for_every_daemon_mapping, docker_security_options_tell_rootless_from_userns_remap, every_container_run_goes_through_run_argv, a_selinux_run_from_home_disables_labels, a_bind_joins_read_only_and_relabel_options, reclaiming_files_chowns_them_to_the_host_caller, a_served_container_relabels_every_bind_mount_and_no_volume
 
 `run` and `shell` execute with the environment's compiler, runtime,

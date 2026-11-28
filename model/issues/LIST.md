@@ -18,13 +18,6 @@ ENV-7. The private home lives in each user's own data dir
 (`config::system_env_user_home`), which root's `rm` cannot reach. Sweep
 lazily, or leave them as the user's files?
 
-### F8 Apptainer does not work end to end
-ENV-4, SERVE-3/6/7. Keep it (and fix) or drop it from `--engine`? Broken:
-image build emits Docker argv and never sets `base_sif`/`layered_sif`;
-`container_exists` is always false; serve needs a `%startscript` mim never
-writes, and gets no read-only root, `MORLOC_IMMUTABLE` or shm size; `run`
-exports no `MORLOC_ENV`/`MORLOC_BUILD_HOOK`/`MORLOC_BIN`.
-
 ### F12 `abi_version` is parsed and never used
 PROV-6 (open). `MorlocVersions::abi_version` and `version::ABI_VERSION`
 are unused; doctor has no ABI check. "ABI" also names the interpreter-minor
@@ -97,6 +90,15 @@ and the ecosystem depends on it). Compiler side and evidence:
 compiler model/runtime/issues/build-and-text.md.
 
 ## Other
+
+### F8 Apptainer does not work end to end
+ENV-4, SERVE-3/6/7. Apptainer stays a backend, as ENV-4 says (user,
+2026-11-28); fixing it is its own work. Broken:
+image build emits Docker argv and never sets `base_sif`/`layered_sif`;
+`container_exists` is always false; serve needs a `%startscript` mim never
+writes, and gets no read-only root, `MORLOC_IMMUTABLE` or shm size; `run`
+exports no `MORLOC_ENV`/`MORLOC_BUILD_HOOK`/`MORLOC_BIN`.
+Also F130.
 
 ### F10 Unverified downloads
 PROV-2. Checksummed: the compiler, the mim agent, the rust source and the
@@ -301,3 +303,55 @@ For a compiler without `bindings_check` (IFC-10), `abi::shim_defects`
 `python_shim_minor` drops the free-threaded `t` from the cpython tag, so a
 cpython-313t binding passes against a regular 3.13. Compilers with the
 check are judged by the compiler.
+
+### F121 `doctor --json` prints two JSON documents on failure
+`doctor.rs` prints the report, then returns `DoctorFailed`, and `main`
+prints `{"error":...}` too. Under `--strict` the warning count is reported
+as "error(s)". Read.
+
+### F122 `modify` checks root for `--system` defaults after renaming
+`modify --env-name y --set-default --system` as non-root renames the env
+(and writes certs), then fails `check_system_write_access`. Read.
+
+### F123 `start` treats an unanswered probe as not serving
+SERVE-3. For a serve record with no handle, `start` uses the boolean
+`container_exists`, so an engine that does not answer counts as absent and
+a second server can start. `env_serve_probe` refuses instead. Read.
+
+### F124 Container envspec capture skips the SELinux mount guard
+RUN-1. `container_capture_env` labels the cwd mount with no
+`selinux_disables_labels` or `validate_mount_path`, so `mim install` from
+`$HOME` on an enforcing host relabels the home. `run_with_config` guards it.
+Read.
+
+### F125 Dev-env rematerialize skips `forget_agent_solve`
+The dev branch of `rematerialize_world` returns before the call the native
+and release-container branches make, so the agent can fast-path onto a
+prefix missing deps. Read.
+
+### F126 Two `retire_host_prefix` messages contain runs of spaces
+A lost `\` line continuation leaves ~14 spaces mid-sentence. Read.
+
+### F127 `Version`'s Display drops the prerelease
+`impl Display for Version` (error.rs) prints `M.m.p`; `show()` keeps
+`-pre`. Callers that use `to_string()` (stdlib snapshot fetch in the `new`
+paths) ask for `0.77.0` for a `0.77.0-rc.1` env. Read.
+
+### F128 The SELinux relabel guard blocks only `/`, `/tmp`, `/var/tmp`
+`selinux::is_unsafe_system_path`; `/etc`, `/usr`, `/var`, `/home` pass, and
+`normalize` does not resolve `..`. `mim run` from `/etc` on an enforcing
+host relabels it. Read.
+
+### F130 `rm` of a serving Apptainer env never stops the instance
+`container::probe` answers Absent for Apptainer, so `remove_engine_object`
+returns without stopping and the data dir is deleted under it. See F8. Read.
+
+### F131 The root help's command list is written by hand
+`build_help_template` lists the commands itself, apart from their clap
+definitions; `clean` and `env` are missing from it. Read
+(testdata/help/mim.txt).
+
+### F132 `view eval --off --allow x` drops `--allow` silently
+The two flags do not conflict in clap, and `--off` wins. Read
+(testdata/parse.txt).
+
