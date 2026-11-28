@@ -5,7 +5,6 @@ use std::process::Command;
 use crate::config as cfg;
 use crate::container::{container_run_quiet, engine_executable, image_exists_locally, RunConfig};
 use crate::environment;
-use crate::error::Result;
 use crate::types::*;
 
 #[derive(serde::Serialize)]
@@ -22,100 +21,112 @@ pub struct DoctorSummary {
     pub errors: u32,
 }
 
-struct Counts {
+/// What a doctor run has found, in the order found, for a caller that shows
+/// it as it goes.
+pub enum Event<'a> {
+    /// A titled group of the checks that follow.
+    Section(&'a str),
+    Check(&'a CheckResult),
+    /// Progress, for a reader watching a slow check.
+    Note(String),
+}
+
+/// What a doctor run found. Serialized, it is the JSON report.
+#[derive(serde::Serialize)]
+pub struct DoctorReport {
+    pub environment: String,
+    pub scope: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    pub checks: Vec<CheckResult>,
+    pub summary: DoctorSummary,
+}
+
+impl DoctorReport {
+    /// Whether the environment passes: no errors, and with `strict` no
+    /// warnings either.
+    pub fn passed(&self, strict: bool) -> bool {
+        self.summary.errors == 0 && !(strict && self.summary.warnings > 0)
+    }
+}
+
+struct Counts<'o> {
     ok: u32,
     warn: u32,
     fail: u32,
-    json_mode: bool,
     current_category: String,
     checks: Vec<CheckResult>,
+    observe: &'o mut dyn FnMut(Event),
 }
 
-impl Counts {
-    fn new(json_mode: bool) -> Self {
-        Self { ok: 0, warn: 0, fail: 0, json_mode, current_category: String::new(), checks: Vec::new() }
+impl<'o> Counts<'o> {
+    fn new(observe: &'o mut dyn FnMut(Event)) -> Self {
+        Self { ok: 0, warn: 0, fail: 0, current_category: String::new(), checks: Vec::new(), observe }
     }
 
     fn set_category(&mut self, cat: &str) {
         self.current_category = cat.to_string();
     }
 
+    fn section(&mut self, title: &str) {
+        (self.observe)(Event::Section(title));
+    }
+
+    fn note(&mut self, text: String) {
+        (self.observe)(Event::Note(text));
+    }
+
+    fn record(&mut self, result: &str, msg: &str) {
+        self.checks.push(CheckResult {
+            category: self.current_category.clone(),
+            result: result.to_string(),
+            message: msg.to_string(),
+        });
+        (self.observe)(Event::Check(self.checks.last().unwrap()));
+    }
+
     fn pass(&mut self, msg: &str) {
         self.ok += 1;
-        if self.json_mode {
-            self.checks.push(CheckResult {
-                category: self.current_category.clone(),
-                result: "ok".to_string(),
-                message: msg.to_string(),
-            });
-        } else {
-            // anstream strips the ANSI when stdout is not a TTY (and honors
-            // NO_COLOR), matching the rest of mim's coloured output.
-            anstream::println!("  \x1b[1;32m[ok]\x1b[0m {msg}");
-        }
+        self.record("ok", msg);
     }
 
     fn warn(&mut self, msg: &str) {
         self.warn += 1;
-        if self.json_mode {
-            self.checks.push(CheckResult {
-                category: self.current_category.clone(),
-                result: "warning".to_string(),
-                message: msg.to_string(),
-            });
-        } else {
-            anstream::println!("  \x1b[1;33m[!!]\x1b[0m {msg}");
-        }
+        self.record("warning", msg);
     }
 
     fn fail(&mut self, msg: &str) {
         self.fail += 1;
-        if self.json_mode {
-            self.checks.push(CheckResult {
-                category: self.current_category.clone(),
-                result: "error".to_string(),
-                message: msg.to_string(),
-            });
-        } else {
-            anstream::println!("  \x1b[1;31m[EE]\x1b[0m {msg}");
-        }
+        self.record("error", msg);
     }
 
     fn skip(&mut self, msg: &str) {
-        if self.json_mode {
-            self.checks.push(CheckResult {
-                category: self.current_category.clone(),
-                result: "skipped".to_string(),
-                message: msg.to_string(),
-            });
-        } else {
-            // Skips are low-signal; dim the whole line.
-            anstream::println!("  \x1b[2m[--] {msg}\x1b[0m");
+        self.record("skipped", msg);
+    }
+
+    fn report(self, environment: &str, scope: Scope, engine: Option<&str>, backend: Option<&str>) -> DoctorReport {
+        DoctorReport {
+            environment: environment.to_string(),
+            scope: scope_name(scope).to_string(),
+            engine: engine.map(str::to_string),
+            backend: backend.map(str::to_string),
+            checks: self.checks,
+            summary: DoctorSummary { ok: self.ok, warnings: self.warn, errors: self.fail },
         }
     }
 }
 
-/// A "<n> <label>" summary segment, coloured with `ansi` only when non-zero (so
-/// "0 errors" stays neutral rather than glowing red). anstream strips the codes
-/// off a non-TTY.
-fn color_count(n: u32, label: &str, ansi: &str) -> String {
-    if n > 0 {
-        format!("\x1b[{ansi}m{n} {label}\x1b[0m")
-    } else {
-        format!("{n} {label}")
+fn scope_name(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Local => "local",
+        Scope::System => "system",
     }
 }
 
-/// Print the final `N passed, M warnings, K errors` line (green pass count;
-/// warnings/errors coloured only when non-zero).
-fn print_summary_line(ok: u32, warn: u32, fail: u32) {
-    anstream::println!(
-        "\x1b[1;32m{ok} passed\x1b[0m, {}, {}",
-        color_count(warn, "warnings", "1;33"),
-        color_count(fail, "errors", "1;31"),
-    );
-}
-
+/// Container-backend doctor. `observe` sees each finding as it is made.
+#[allow(clippy::too_many_arguments)]
 pub fn doctor(
     engine: ContainerEngine,
     verbose: bool,
@@ -123,31 +134,13 @@ pub fn doctor(
     scope: Scope,
     ec: &EnvironmentConfig,
     deep: bool,
-    strict: bool,
     slurm: bool,
-    json_mode: bool,
-) -> Result<()> {
-    let scope_str = match scope {
-        Scope::Local => "local",
-        Scope::System => "system",
-    };
-    let engine_str = match engine {
-        ContainerEngine::Docker => "docker",
-        ContainerEngine::Podman => "podman",
-        ContainerEngine::Apptainer => "apptainer",
-    };
-
-    if !json_mode {
-        println!("Environment: {env_name} ({scope_str})");
-        println!("Engine:      {engine_str}");
-        println!();
-    }
-
-    let mut c = Counts::new(json_mode);
+    observe: &mut dyn FnMut(Event),
+) -> DoctorReport {
+    let mut c = Counts::new(observe);
     let data_dir = cfg::env_data_dir(scope, env_name);
 
-    // ==== Prerequisites ====
-    if !json_mode { println!("Prerequisites"); }
+    c.section("Prerequisites");
     c.set_category("prerequisites");
     check_engine(&mut c, engine);
     check_base_image(&mut c, engine, &ec.base_image);
@@ -157,99 +150,49 @@ pub fn doctor(
     check_data_dirs(&mut c, ec, &data_dir);
     check_file_readability(&mut c, ec, &data_dir);
 
-    // ==== Manifests ====
-    if !json_mode { println!("\nManifests"); }
+    c.section("Manifests");
     c.set_category("manifests");
     check_manifests(&mut c, &data_dir, expected_manifest_version(ec));
 
-    // ==== Dependencies ====
     c.set_category("dependencies");
     check_extras_store_consistency(&mut c, ec, &data_dir);
 
-    // ==== Deep checks ====
+    c.section("Deep checks");
     c.set_category("deep");
     if deep {
-        if !json_mode { println!("\nDeep checks"); }
         check_morloc_version(&mut c, engine, ec);
         check_programs_deep(&mut c, engine, verbose, ec, &data_dir);
         check_extra_loadability_container(&mut c, engine, ec, &data_dir);
     } else {
-        if !json_mode { println!("\nDeep checks"); }
         c.skip("Use --deep to run container-side checks");
     }
 
-    // ==== SLURM-bridge prerequisites (opt-in via --slurm) ====
     if slurm {
-        if !json_mode { println!("\nSLURM bridge"); }
+        c.section("SLURM bridge");
         c.set_category("slurm");
         check_slurm_prereqs(&mut c, engine, ec, scope, env_name);
     }
-
-    let fail_count = c.fail;
-    let warn_count = c.warn;
-
-    if json_mode {
-        #[derive(serde::Serialize)]
-        struct DoctorOutput {
-            environment: String,
-            scope: String,
-            engine: String,
-            checks: Vec<CheckResult>,
-            summary: DoctorSummary,
-        }
-        let output = DoctorOutput {
-            environment: env_name.to_string(),
-            scope: scope_str.to_string(),
-            engine: engine_str.to_string(),
-            checks: c.checks,
-            summary: DoctorSummary { ok: c.ok, warnings: warn_count, errors: fail_count },
-        };
-        println!("{}", serde_json::to_string_pretty(&output).unwrap());
-    } else {
-        // ==== Summary ====
-        println!();
-        print_summary_line(c.ok, warn_count, fail_count);
-    }
-
-    if fail_count > 0 {
-        return Err(crate::error::ManagerError::DoctorFailed);
-    }
-    if strict && warn_count > 0 {
-        return Err(crate::error::ManagerError::DoctorFailed);
-    }
-    Ok(())
+    c.report(env_name, scope, Some(engine.name()), None)
 }
 
 /// Native-backend doctor: host-side health checks (no container engine). Reuses
 /// the backend-neutral data-dir / readability / manifest checks and adds native
-/// toolchain + runtime probes.
+/// toolchain + runtime probes. `observe` sees each finding as it is made.
 pub fn native_doctor(
-    _verbose: bool,
     env_name: &str,
     scope: Scope,
     ec: &EnvironmentConfig,
     deep: bool,
-    strict: bool,
-    json_mode: bool,
-) -> Result<()> {
-    let scope_str = match scope {
-        Scope::Local => "local",
-        Scope::System => "system",
-    };
-    if !json_mode {
-        println!("Environment: {env_name} ({scope_str})");
-        println!("Backend:     native");
-        println!();
-        println!("Prerequisites");
-    }
-
-    let mut c = Counts::new(json_mode);
+    observe: &mut dyn FnMut(Event),
+) -> DoctorReport {
+    let mut c = Counts::new(observe);
     let data_dir = cfg::env_data_dir(scope, env_name);
     let pixi_dir = data_dir.join("pixi");
     // Read the native runtime record once; the toolchain/version/linkage checks
     // all key off its captured activation env-map.
     let rt = cfg::read_native_runtime(scope, env_name).ok();
 
+    c.section("Prerequisites");
     c.set_category("prerequisites");
     check_data_dirs(&mut c, ec, &data_dir);
     check_file_readability(&mut c, ec, &data_dir);
@@ -263,7 +206,7 @@ pub fn native_doctor(
     }
     check_pixi_present(&mut c, scope);
 
-    if !json_mode { println!("\nRuntime"); }
+    c.section("Runtime");
     c.set_category("runtime");
     check_core_artifacts(&mut c, &data_dir);
     let (langs, lock_present) = detect_languages(&pixi_dir);
@@ -277,61 +220,30 @@ pub fn native_doctor(
         check_extra_loadability(&mut c, ec, &pixi_dir, rt);
     }
 
-    if !json_mode { println!("\nVersions"); }
+    c.section("Versions");
     c.set_category("versions");
     match rt.as_ref() {
         Some(rt) => check_staleness(&mut c, ec, rt),
         None => c.skip("native env not materialized -- no version info"),
     }
 
-    if !json_mode { println!("\nDependencies"); }
+    c.section("Dependencies");
     c.set_category("dependencies");
     check_dep_world(&mut c, &pixi_dir);
     check_extras_store_consistency(&mut c, ec, &data_dir);
 
-    if !json_mode { println!("\nManifests"); }
+    c.section("Manifests");
     c.set_category("manifests");
     check_manifests(&mut c, &data_dir, expected_manifest_version(ec));
 
-    if !json_mode { println!("\nDeep checks"); }
+    c.section("Deep checks");
     c.set_category("deep");
     if deep {
         check_native_programs(&mut c, &data_dir);
     } else {
         c.skip("Use --deep to check installed program launchers");
     }
-
-    let fail_count = c.fail;
-    let warn_count = c.warn;
-    if json_mode {
-        #[derive(serde::Serialize)]
-        struct DoctorOutput {
-            environment: String,
-            scope: String,
-            backend: String,
-            checks: Vec<CheckResult>,
-            summary: DoctorSummary,
-        }
-        let output = DoctorOutput {
-            environment: env_name.to_string(),
-            scope: scope_str.to_string(),
-            backend: "native".to_string(),
-            checks: c.checks,
-            summary: DoctorSummary { ok: c.ok, warnings: warn_count, errors: fail_count },
-        };
-        println!("{}", serde_json::to_string_pretty(&output).unwrap());
-    } else {
-        println!();
-        print_summary_line(c.ok, warn_count, fail_count);
-    }
-
-    if fail_count > 0 {
-        return Err(crate::error::ManagerError::DoctorFailed);
-    }
-    if strict && warn_count > 0 {
-        return Err(crate::error::ManagerError::DoctorFailed);
-    }
-    Ok(())
+    c.report(env_name, scope, None, Some("native"))
 }
 
 /// On NixOS the native runtime runs every conda binary inside a `buildFHSEnv`
@@ -1530,9 +1442,7 @@ fn check_programs_deep(
         return;
     }
 
-    if !c.json_mode {
-        println!("Running smoke tests for {} programs...", programs.len());
-    }
+    c.note(format!("Running smoke tests for {} programs...", programs.len()));
     for prog in &programs {
         let exe_path = format!("{}/bin/{}", crate::paths::CONTAINER_MORLOC_HOME, prog.name);
         let (status, _, stderr) = match run(vec![exe_path, "--help".to_string()]) {
@@ -1698,10 +1608,12 @@ mod mount_home_tests {
         if fs::write(d.path().join("probe"), b"").is_ok() {
             return; // running as root: nothing is read-only
         }
-        let mut user = Counts::new(true);
+        let mut ignore = |_: Event| {};
+        let mut user = Counts::new(&mut ignore);
         check_state(&mut user, d.path(), false);
         assert_eq!(user.fail, 0);
-        let mut admin = Counts::new(true);
+        let mut ignore = |_: Event| {};
+        let mut admin = Counts::new(&mut ignore);
         check_state(&mut admin, d.path(), true);
         assert_eq!(admin.fail, 1);
         fs::set_permissions(d.path(), fs::Permissions::from_mode(0o755)).unwrap();
@@ -1732,7 +1644,8 @@ mod mount_home_tests {
             Vec::new(),
         );
         ec.mount_home = Some(gone);
-        let mut c = Counts::new(true);
+        let mut ignore = |_: Event| {};
+        let mut c = Counts::new(&mut ignore);
         check_mount_home(&mut c, &ec);
         assert_eq!(c.fail, 1);
         let msg = &c.checks[0].message;
@@ -1758,7 +1671,8 @@ mod mount_home_tests {
             Vec::new(),
             Vec::new(),
         );
-        let mut c = Counts::new(true);
+        let mut ignore = |_: Event| {};
+        let mut c = Counts::new(&mut ignore);
         check_data_dirs(&mut c, &ec, data);
         assert_eq!((c.ok, c.fail), (1, 0), "{:?}", c.checks.iter().map(|k| &k.message).collect::<Vec<_>>());
     }
@@ -1788,13 +1702,15 @@ mod native_health_tests {
             ("AR", "x-ar"),
             ("RANLIB", "x-ranlib"),
         ]);
-        let mut c = Counts::new(true);
+        let mut ignore = |_: Event| {};
+        let mut c = Counts::new(&mut ignore);
         check_activation_toolchain(&mut c, &full);
         assert_eq!(c.fail, 0, "all compiler vars present -> no failure");
 
         // A captured activation that dropped $AR must FAIL.
         let no_ar = rt_with(&[("CC", "x-gcc"), ("CXX", "x-g++"), ("RANLIB", "x-ranlib")]);
-        let mut c2 = Counts::new(true);
+        let mut ignore = |_: Event| {};
+        let mut c2 = Counts::new(&mut ignore);
         check_activation_toolchain(&mut c2, &no_ar);
         assert!(c2.fail >= 1, "missing $AR must fail");
     }
@@ -1810,13 +1726,15 @@ mod native_health_tests {
         std::fs::write(root.join("include/cppmorloc.hpp"), "").unwrap();
 
         // Complete cpp stack (cpp is always checked) -> pass.
-        let mut c = Counts::new(true);
+        let mut ignore = |_: Event| {};
+        let mut c = Counts::new(&mut ignore);
         check_runtime_artifacts(&mut c, root, &[]);
         assert_eq!(c.fail, 0, "complete cpp stack passes");
 
         // Remove one artifact -> the stack fails and names it.
         std::fs::remove_file(root.join("lib/libcppmorloc.a")).unwrap();
-        let mut c2 = Counts::new(true);
+        let mut ignore = |_: Event| {};
+        let mut c2 = Counts::new(&mut ignore);
         check_runtime_artifacts(&mut c2, root, &[]);
         assert_eq!(c2.fail, 1, "missing cpp artifact fails");
     }
@@ -1835,7 +1753,8 @@ mod native_health_tests {
         std::fs::write(root.join("include/cppmorloc.hpp"), "").unwrap();
         std::fs::write(root.join("runtime/Cargo.toml"), "").unwrap();
 
-        let mut c = Counts::new(true);
+        let mut ignore = |_: Event| {};
+        let mut c = Counts::new(&mut ignore);
         check_runtime_artifacts(&mut c, root, &["rust".to_string()]);
         assert_eq!(c.fail, 0, "{:?}", c.checks.iter().map(|k| &k.message).collect::<Vec<_>>());
     }
@@ -1855,5 +1774,28 @@ mod native_health_tests {
         assert!(langs.contains(&"python".to_string()));
         assert!(langs.contains(&"rust".to_string()));
         assert!(!langs.contains(&"r".to_string()));
+    }
+
+    /// What a doctor run shows as it goes is what it reports: each check,
+    /// in order, after the section it belongs to.
+    #[test]
+    fn a_doctor_run_shows_each_finding_as_it_reports_it() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        let ec = EnvironmentConfig::new_backend(
+            "n".to_string(), Backend::Native, String::new(), None, None, Vec::new(), Vec::new(),
+        );
+        let mut shown = Vec::new();
+        let report = native_doctor("n", Scope::Local, &ec, false, &mut |e| match e {
+            Event::Section(t) => shown.push(format!("# {t}")),
+            Event::Check(c) => shown.push(format!("{} {}", c.result, c.message)),
+            Event::Note(n) => shown.push(n),
+        });
+        let checks: Vec<String> = shown.iter().filter(|l| !l.starts_with("# ")).cloned().collect();
+        let reported: Vec<String> = report.checks.iter().map(|c| format!("{} {}", c.result, c.message)).collect();
+        assert_eq!(checks, reported);
+        assert_eq!(shown[0], "# Prerequisites");
+        assert_eq!(shown.last().unwrap(), "skipped Use --deep to check installed program launchers");
+        assert!(!report.passed(false));
     }
 }

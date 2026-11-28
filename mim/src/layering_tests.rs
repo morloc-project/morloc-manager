@@ -312,7 +312,7 @@ const OUTPUT_SITES: &[(&str, usize)] = &[
     ("container.rs", 8),
     ("creating.rs", 7),
     ("demos.rs", 5),
-    ("doctor.rs", 29),
+    ("doctor.rs", 2),
     ("dotfiles.rs", 2),
     ("envagent.rs", 10),
     ("environment.rs", 5),

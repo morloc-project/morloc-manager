@@ -2907,13 +2907,33 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             } else {
                 resolve_env_or_default(None)?
             };
-            if ec.backend.is_native() {
-                if slurm {
-                    eprintln!("Note: --slurm applies to the container backend; ignoring for a native env.");
-                }
-                return doctor::native_doctor(verbose, &env_name, env_scope, &ec, deep, strict, json);
+            let engine = if ec.backend.is_native() { None } else { Some(ec.engine()?) };
+            let scope_label = match env_scope {
+                Scope::Local => "local",
+                Scope::System => "system",
+            };
+            if engine.is_none() && slurm {
+                eprintln!("Note: --slurm applies to the container backend; ignoring for a native env.");
             }
-            doctor::doctor(ec.engine()?, verbose, &env_name, env_scope, &ec, deep, strict, slurm, json)
+            if !json {
+                print!("{}", render::doctor_header(&env_name, scope_label, engine.map(|e| e.name())));
+            }
+            let mut first = true;
+            let mut show = |e: doctor::Event| {
+                if !json {
+                    anstream::print!("{}", render::doctor_event_text(&e, &mut first));
+                }
+            };
+            let report = match engine {
+                None => doctor::native_doctor(&env_name, env_scope, &ec, deep, &mut show),
+                Some(engine) => doctor::doctor(engine, verbose, &env_name, env_scope, &ec, deep, slurm, &mut show),
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report).unwrap());
+            } else {
+                anstream::print!("{}", render::doctor_summary_text(&report.summary));
+            }
+            if report.passed(strict) { Ok(()) } else { Err(ManagerError::DoctorFailed) }
         }
 
         // ---- demos (fetch curated examples) ----

@@ -198,6 +198,54 @@ pub(crate) fn status_text(servers: &[crate::serve::ServeContainerInfo], sudo_hin
     out
 }
 
+/// One `doctor` finding as text, as it is made. `first` is whether no
+/// section has been shown yet. It carries ANSI colours; print it through
+/// `anstream`, which strips them off a terminal.
+pub(crate) fn doctor_event_text(e: &crate::doctor::Event, first: &mut bool) -> String {
+    use crate::doctor::Event;
+    match e {
+        Event::Section(title) => {
+            let lead = if *first { "" } else { "\n" };
+            *first = false;
+            format!("{lead}{title}\n")
+        }
+        Event::Check(c) => {
+            let msg = &c.message;
+            match c.result.as_str() {
+                "ok" => format!("  \x1b[1;32m[ok]\x1b[0m {msg}\n"),
+                "warning" => format!("  \x1b[1;33m[!!]\x1b[0m {msg}\n"),
+                "error" => format!("  \x1b[1;31m[EE]\x1b[0m {msg}\n"),
+                // Skips are low-signal; dim the whole line.
+                _ => format!("  \x1b[2m[--] {msg}\x1b[0m\n"),
+            }
+        }
+        Event::Note(text) => format!("{text}\n"),
+    }
+}
+
+/// The `doctor` header: the environment and what it runs on.
+pub(crate) fn doctor_header(env: &str, scope: &str, engine: Option<&str>) -> String {
+    let runs_on = match engine {
+        Some(e) => format!("Engine:      {e}"),
+        None => "Backend:     native".to_string(),
+    };
+    format!("Environment: {env} ({scope})\n{runs_on}\n\n")
+}
+
+/// The closing `N passed, M warnings, K errors` line, the counts of
+/// warnings and errors coloured only when there are some.
+pub(crate) fn doctor_summary_text(s: &crate::doctor::DoctorSummary) -> String {
+    let count = |n: u32, label: &str, ansi: &str| {
+        if n > 0 { format!("\x1b[{ansi}m{n} {label}\x1b[0m") } else { format!("{n} {label}") }
+    };
+    format!(
+        "\n\x1b[1;32m{} passed\x1b[0m, {}, {}\n",
+        s.ok,
+        count(s.warnings, "warnings", "1;33"),
+        count(s.errors, "errors", "1;31")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,5 +334,25 @@ mod tests {
         let e = &v["mcpServers"]["dna"];
         assert_eq!(e["url"], "http://host.example:9000/mcp");
         assert_eq!(e["headers"]["Authorization"], "Bearer s3cret");
+    }
+
+    /// `doctor` as text: sections apart, progress as a plain line.
+    #[test]
+    fn doctor_findings_read_as_text() {
+        use crate::doctor::{CheckResult, DoctorSummary, Event};
+        let mut first = true;
+        let check = CheckResult { category: "c".into(), result: "warning".into(), message: "m".into() };
+        let text: String = [
+            Event::Section("A"),
+            Event::Check(&check),
+            Event::Note("Running smoke tests for 2 programs...".into()),
+            Event::Section("B"),
+        ]
+        .iter()
+        .map(|e| doctor_event_text(e, &mut first))
+        .collect();
+        assert_eq!(text, "A\n  \x1b[1;33m[!!]\x1b[0m m\nRunning smoke tests for 2 programs...\n\nB\n");
+        let summary = doctor_summary_text(&DoctorSummary { ok: 3, warnings: 0, errors: 1 });
+        assert_eq!(summary, "\n\x1b[1;32m3 passed\x1b[0m, 0 warnings, \x1b[1;31m1 errors\x1b[0m\n");
     }
 }
