@@ -8,6 +8,7 @@
 //! (engine flags, images, shm-size, SELinux relabeling) live behind the
 //! container implementation, not in the shared request.
 
+pub mod capture;
 pub mod in_container;
 pub mod native;
 
@@ -15,6 +16,10 @@ use crate::environment;
 use crate::error::Result;
 use crate::types::{Backend, EnvironmentConfig, Phase, Scope};
 use crate::types::ContainerEngine;
+use crate::environment::resolve_env_or_default;
+use crate::error::ManagerError;
+use crate::runner;
+use crate::inputs::collect_env_vars;
 
 /// An environment resolved to its name, scope, and on-disk config.
 pub struct ResolvedEnv {
@@ -120,6 +125,46 @@ pub(crate) fn container_command_status(engine: ContainerEngine, status: std::pro
         Some(c) if c == engine_failure_status(engine) => None,
         _ => Some(command_exit_code(status)),
     }
+}
+
+/// Shared body of the `run` and `shell` subcommands: resolve the target
+/// environment (honoring `--env` / the default), collect any pass-through env
+/// vars, and dispatch through the backend's Runner. `shell`=true opens an
+/// interactive shell (with `args` empty); `run` passes the command as `args`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn exec_in_env(
+    verbose: bool,
+    env: Option<String>,
+    env_vars: Vec<String>,
+    env_file: Option<String>,
+    engine_arg: Vec<String>,
+    flagfile: Option<String>,
+    shell: bool,
+    args: Vec<String>,
+    slurm_bridge: bool,
+) -> Result<()> {
+    // Apply the "create one" hint at the resolve step, where the
+    // EnvironmentNotFound / NoDefaultEnvironment error actually originates.
+    let target = resolve_env_or_default(env).map_err(|e| match e {
+        ManagerError::EnvironmentNotFound(msg) => ManagerError::EnvironmentNotFound(
+            format!("{msg}. Run 'mim new' to create an environment")
+        ),
+        other => other,
+    })?;
+    let user_env = collect_env_vars(&env_vars, env_file.as_deref())?;
+    runner::run_in_env(
+        Some(target),
+        runner::RunRequest {
+            verbose,
+            shell,
+            args,
+            user_env,
+            engine_args: engine_arg,
+            flagfile,
+            phase: Phase::Run,
+            slurm_bridge,
+        },
+    )
 }
 
 #[cfg(test)]

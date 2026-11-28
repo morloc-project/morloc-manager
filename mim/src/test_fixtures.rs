@@ -58,3 +58,16 @@ impl Drop for ScopeFixture {
 pub(crate) fn running_as_root() -> bool {
     nix::unistd::getuid().is_root()
 }
+
+pub(crate) fn write_default(scope: Scope, name: Option<&str>) {
+    let cfg_data = Config { default_env: name.map(str::to_string), ..Config::default() };
+    cfg::write_config(&cfg::config_path(scope), &cfg_data).unwrap();
+}
+
+pub(crate) fn add_env(scope: Scope, name: &str) {
+    let ec = EnvironmentConfig::new_backend(
+        name.to_string(), Backend::Container(ContainerEngine::Podman),
+        CONTAINER_BASE_IMAGE.to_string(), None, None, Vec::new(), Vec::new(),
+    );
+    cfg::write_env_config(scope, name, &ec).unwrap();
+}

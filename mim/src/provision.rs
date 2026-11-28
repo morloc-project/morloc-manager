@@ -21,6 +21,7 @@ use morloc_deps::version::{ENVSPEC_MIN_VERSION, ENVSPEC_VERSION, LANG_SCHEMA_MAJ
 use crate::config;
 use crate::error::{ManagerError, Result};
 use crate::types::Scope;
+use crate::types::EnvironmentConfig;
 
 /// GitHub release download base for the morloc project.
 const RELEASE_BASE: &str = "https://github.com/morloc-project/morloc/releases/download";
@@ -1107,6 +1108,79 @@ pub fn stage_runtime(trust: &Trust, scope: Scope, triple: &str, src: &Path, dest
     }
     copy_dir_excluding(&runtime_src, &runtime_src_dir(dest), &["target"], false)?;
     Ok(())
+}
+
+/// Whether a requested version specifier means "track the latest release".
+pub(crate) fn is_latest_spec(v: &str) -> bool {
+    v.trim().eq_ignore_ascii_case("latest")
+}
+
+/// Strip a leading `v`/`V` release-tag prefix (and surrounding whitespace), e.g.
+/// "v0.98.1" -> "0.98.1".
+pub(crate) fn strip_v_prefix(v: &str) -> &str {
+    v.trim().trim_start_matches(['v', 'V'])
+}
+
+/// The provision tag that keeps an environment at its currently recorded morloc
+/// version: `Some("<version>")`, or `None` if the env has no recorded version
+/// (a legacy or `--no-init` env). Callers that must not move the version use
+/// `require_current_version`.
+pub(crate) fn current_version_tag(ec: &EnvironmentConfig) -> Option<String> {
+    ec.morloc_version.as_ref().map(|v| v.show())
+}
+
+/// The recorded morloc version an operation must keep, or an error when the env
+/// has none. Used by the keep-current verbs (`update` with no version flag,
+/// `modify`) so a version-less env is rejected rather than silently bumped to
+/// latest.
+pub(crate) fn require_current_version(ec: &EnvironmentConfig, env_name: &str) -> Result<String> {
+    current_version_tag(ec).ok_or_else(|| ManagerError::EnvError(format!(
+        "environment '{env_name}' has no usable morloc version. Set one with \
+         `mim update --env {env_name} --latest`. If this was a dev \
+         environment created by an older mim, recreate it with \
+         `mim new --dev <source>`."
+    )))
+}
+
+/// Resolve the target compiler version of an update to a concrete numeric
+/// string. `requested` follows `Cmd::Update`'s policy: `None` = --latest,
+/// which, like the rebuild it gates, means `$MORLOC_RELEASE_TAG` or else the
+/// newest release; `Some(v)` = an explicit target or the env's recorded
+/// version. A literal "latest" is resolved via the release manifest (a
+/// read-only network fetch); an explicit/recorded version needs no network.
+pub(crate) fn resolve_target_version(trust: &Trust, requested: &Option<String>) -> Result<String> {
+    match requested {
+        Some(v) if !is_latest_spec(v) => Ok(strip_v_prefix(v).to_string()),
+        _ => {
+            let spec = requested.clone().unwrap_or_else(resolve_release_tag);
+            let tag = resolve_tag(trust, &spec)?;
+            Ok(fetch_manifest(trust, &tag)?.version)
+        }
+    }
+}
+
+/// The concrete stdlib/library base version for a dev env: a specific requested
+/// version verbatim (v-stripped), else the newest release tag resolved to a
+/// version number (no download -- only the tag is fetched).
+pub(crate) fn resolve_stdlib_version(trust: &Trust, requested: Option<&str>) -> Result<String> {
+    match requested {
+        Some(v) if !is_latest_spec(v) => Ok(strip_v_prefix(v).to_string()),
+        _ => {
+            let tag = resolve_tag(trust, &resolve_release_tag())?;
+            Ok(strip_v_prefix(&tag).to_string())
+        }
+    }
+}
+
+/// The release tag to provision the morloc runtime from: `$MORLOC_RELEASE_TAG`
+/// if set (e.g. "dev" or "v0.98.3"), else "latest" (resolved by following GitHub's
+/// releases/latest redirect). mim is self-bootstrapping -- it downloads the compiler +
+/// Rust source (init builds the runtime) rather than requiring a host morloc install.
+pub(crate) fn resolve_release_tag() -> String {
+    std::env::var("MORLOC_RELEASE_TAG")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "latest".to_string())
 }
 
 #[cfg(test)]

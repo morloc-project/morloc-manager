@@ -6,6 +6,13 @@ use std::path::Path;
 use sha2::Digest;
 
 use crate::error::{ManagerError, Result};
+use crate::types::ContainerEngine;
+use crate::types::Scope;
+use crate::refusal::mount_home_not_supported;
+use crate::selinux::volume_suffix;
+use crate::selinux::detect_selinux;
+use crate::selinux;
+use crate::config as cfg;
 
 
 // Per-env host-side subdir names shared between the sites that create and
@@ -280,6 +287,100 @@ pub fn oci_managed_markers() -> Vec<(String, String)> {
     ]
 }
 
+/// Resolve a raw `--mount-home` path to the absolute host directory bind-mounted
+/// as the environment's `$HOME`: expand `~`, create it if absent, canonicalize,
+/// and reject what cannot serve as a home. The one entry point for both `new`
+/// and `modify`, so the rules cannot drift between them.
+///
+/// The directory is BORROWED, never owned: it is only ever mounted, so `mim rm`
+/// leaves it (and everything the user put in it) untouched.
+pub(crate) fn resolve_mount_home(
+    raw: &str,
+    engine: Option<ContainerEngine>,
+    scope: Scope,
+    data_dir: &std::path::Path,
+) -> Result<String> {
+    if !matches!(engine, Some(e) if e.is_oci()) {
+        return Err(mount_home_not_supported());
+    }
+    // An empty path names no directory. `create_dir_all("")` succeeds without
+    // creating anything, so without this the caller would be told the empty
+    // string is not a directory, having just been told it was created.
+    if raw.trim().is_empty() {
+        return Err(ManagerError::EnvError(
+            "--mount-home was given an empty path; pass a directory, or omit the \
+             flag. `mim modify --no-mount-home` clears an existing mount."
+                .to_string(),
+        ));
+    }
+    let expanded = expand_tilde(raw);
+    // Created rather than rejected: a fresh persistent home is the common case,
+    // and the mount would otherwise materialize it root-owned inside the engine.
+    if !expanded.exists() {
+        std::fs::create_dir_all(&expanded).map_err(|e| {
+            ManagerError::EnvError(format!(
+                "--mount-home cannot create {}: {e}",
+                expanded.display()
+            ))
+        })?;
+        eprintln!("Created home directory {}", expanded.display());
+    }
+    if !expanded.is_dir() {
+        return Err(ManagerError::EnvError(format!(
+            "--mount-home path is not a directory: {}",
+            expanded.display()
+        )));
+    }
+    let abs = std::fs::canonicalize(&expanded).map_err(|e| {
+        ManagerError::EnvError(format!(
+            "--mount-home path {} is not accessible: {e}",
+            expanded.display()
+        ))
+    })?;
+    // Persisted as a String and reused verbatim as a bind-mount host path, so a
+    // non-UTF-8 path is rejected here rather than lossily mangled later.
+    let Some(abs) = abs.to_str().map(str::to_string) else {
+        return Err(ManagerError::EnvError(format!(
+            "--mount-home path {} contains non-UTF-8 characters, which morloc cannot record",
+            abs.display()
+        )));
+    };
+    if abs == "/" {
+        return Err(ManagerError::EnvError(
+            "--mount-home cannot be the root directory (/); choose a subdirectory".to_string(),
+        ));
+    }
+    // The env's own state root is already mounted at MORLOC_STATE, and its `home`
+    // subdir IS the default home; mounting it back over itself as $HOME gives a
+    // home full of exe/, pixi/ and runtime/.
+    if std::fs::canonicalize(data_dir).map(|d| d.to_string_lossy() == abs).unwrap_or(false) {
+        return Err(ManagerError::EnvError(format!(
+            "--mount-home is the environment's own data directory ({}); pick a \
+             directory outside it",
+            data_dir.display()
+        )));
+    }
+    // Relabeling a whole home (or another unsafe root) with `:z` would recurse
+    // over every file in it, so refuse here rather than at first run.
+    if !volume_suffix(detect_selinux()).is_empty() {
+        selinux::validate_mount_path(&abs)?;
+    }
+    // Mounting a tree that contains mim's own config/data (the usual case when
+    // the host home is mounted) is legal and useful, but it makes the host's
+    // environments visible -- and writable -- from inside the container.
+    let mounted = std::path::Path::new(&abs);
+    let exposes_manager_state = [cfg::config_dir(scope), cfg::data_dir(scope)]
+        .iter()
+        .any(|d| std::fs::canonicalize(d).map(|d| d.starts_with(mounted)).unwrap_or(false));
+    if exposes_manager_state {
+        eprintln!(
+            "Warning: {abs} contains mim's own config/data, so a mim run inside \
+             the container sees and can modify your host environments."
+        );
+    }
+    Ok(abs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,5 +569,113 @@ mod tests {
         assert!(
             args.iter().position(|a| *a == state) < args.iter().position(|a| *a == home)
         );
+    }
+
+    #[test]
+    fn resolve_mount_home_rejects_non_oci() {
+        // The engine gate fires before any filesystem work, so the paths below
+        // are never touched: native (None) and apptainer both reject.
+        let d = std::path::Path::new("/nonexistent");
+        assert!(resolve_mount_home("/whatever", None, Scope::Local, d).is_err());
+        assert!(resolve_mount_home(
+            "/whatever",
+            Some(ContainerEngine::Apptainer),
+            Scope::Local,
+            d
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn resolve_mount_home_creates_missing_dir_and_canonicalizes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("homes").join("dev");
+        let data_dir = tmp.path().join("data");
+        let got = resolve_mount_home(
+            target.to_str().unwrap(),
+            Some(ContainerEngine::Podman),
+            Scope::Local,
+            &data_dir,
+        )
+        .unwrap();
+        assert!(target.is_dir(), "the host home is created, not rejected");
+        assert_eq!(got, std::fs::canonicalize(&target).unwrap().to_string_lossy());
+    }
+
+    #[test]
+    fn resolve_mount_home_treats_none_as_an_ordinary_directory_name() {
+        // There is no word that means "no mount": every value is a path, so a
+        // directory genuinely named `none` is reachable. Clearing a mount is
+        // `--no-mount-home` and nothing else.
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("none");
+        let data_dir = tmp.path().join("data");
+        let got = resolve_mount_home(
+            target.to_str().unwrap(),
+            Some(ContainerEngine::Podman),
+            Scope::Local,
+            &data_dir,
+        )
+        .unwrap();
+        assert!(target.is_dir(), "a directory named `none` is created like any other");
+        assert_eq!(got, std::fs::canonicalize(&target).unwrap().to_string_lossy());
+    }
+
+    #[test]
+    fn resolve_mount_home_rejects_an_empty_path() {
+        // The empty string once meant "clear the mount"; now that clearing has
+        // its own flag, it names nothing and must say so.
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        for raw in ["", "   "] {
+            let err =
+                resolve_mount_home(raw, Some(ContainerEngine::Podman), Scope::Local, &data_dir)
+                    .unwrap_err();
+            assert!(err.to_string().contains("empty path"), "got: {err}");
+        }
+    }
+
+    #[test]
+    fn resolve_mount_home_rejects_a_file_and_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("notadir");
+        std::fs::write(&file, b"x").unwrap();
+        let data_dir = tmp.path().join("data");
+        assert!(resolve_mount_home(
+            file.to_str().unwrap(),
+            Some(ContainerEngine::Podman),
+            Scope::Local,
+            &data_dir
+        )
+        .is_err());
+        // `/` exists and is a directory, so only the explicit guard rejects it.
+        assert!(
+            resolve_mount_home("/", Some(ContainerEngine::Podman), Scope::Local, &data_dir).is_err()
+        );
+    }
+
+    #[test]
+    fn resolve_mount_home_rejects_the_envs_own_data_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        // The state root is already mounted at MORLOC_STATE; mounting it back as
+        // $HOME would fill the home with exe/, pixi/ and runtime/.
+        assert!(resolve_mount_home(
+            data_dir.to_str().unwrap(),
+            Some(ContainerEngine::Podman),
+            Scope::Local,
+            &data_dir
+        )
+        .is_err());
+        // A directory beside it is fine.
+        let sibling = tmp.path().join("beside");
+        assert!(resolve_mount_home(
+            sibling.to_str().unwrap(),
+            Some(ContainerEngine::Podman),
+            Scope::Local,
+            &data_dir
+        )
+        .is_ok());
     }
 }

@@ -1,3 +1,6 @@
+//! Creating an environment: the native and container paths of `mim new`, and
+//! the guard that makes creation all or nothing.
+//!
 //! ENV-2: an environment exists exactly when its configuration record does.
 //! A `new` writes a marker first and holds a lock on it; if the `new` fails,
 //! is interrupted or panics, its guard removes everything it created before
@@ -17,6 +20,35 @@ use serde::{Deserialize, Serialize};
 use crate::config as cfg;
 use crate::error::{ManagerError, Result};
 use crate::types::{ContainerEngine, Scope};
+use crate::types::EnvironmentConfig;
+use crate::types::EnvInputs;
+use crate::types::Config;
+use crate::environment;
+use crate::doctor;
+use crate::inputs::SnapshotPlan;
+use crate::environment::resolve_new_env_name;
+use crate::cert;
+use crate::requirements::parse_lang_pins;
+use crate::envlock::adopted_env_lock;
+use crate::materialize::native::materialize_native_env;
+use crate::types::Version;
+use crate::inputs::deposit_env_snapshots;
+use crate::provision;
+use crate::types::Backend;
+use crate::types::LocalRuntimeConfig;
+use crate::arch;
+use crate::refusal::shm_size_not_supported;
+use crate::materialize::image::warn_if_emulated;
+use crate::config::install_env_flagfile;
+use crate::paths::resolve_mount_home;
+use crate::dotfiles::apply_dotfiles;
+use crate::materialize::image::build_requirement_derived_image;
+use crate::refusal::dev_requires_oci;
+use crate::runtime_source::resolve_dev_source;
+use crate::provision::resolve_stdlib_version;
+use crate::materialize::image::build_dev_container_image;
+use crate::types::DevConfig;
+use crate::runtime_source::stage_dev_agent;
 
 const MARKER: &str = ".creating";
 
@@ -311,6 +343,337 @@ impl Drop for NewEnvGuard {
     }
 }
 
+/// Persist a freshly created environment: its `--lang` inputs, its config, a
+/// top-level config when none exists, and the "ready" banner. Shared by the
+/// native and container `new` paths. When no default environment is set yet,
+/// tag this new one as the default so the first env you create is usable with
+/// bare (no `--env`) commands.
+fn finalize_new_env(
+    guard: NewEnvGuard,
+    scope: Scope,
+    ec: &EnvironmentConfig,
+    lang_pins: Vec<(String, Option<String>)>,
+    make_default: bool,
+) -> Result<()> {
+    cfg::write_env_inputs(scope, &ec.name, &EnvInputs { lang_pins })?;
+    cfg::write_env_config(scope, &ec.name, ec)?;
+    guard.commit()?;
+    if cfg::read_active_config().is_none() {
+        cfg::write_config(
+            &cfg::config_path(scope),
+            &Config { default_env: None, backend: ec.backend },
+        )?;
+    }
+    // Tag this env as the default when the user asked (`--set-default` / the
+    // interactive prompt), or when no default currently resolves. Use the
+    // canonical resolver (not the raw tag) so a stale default_env pointing at a
+    // deleted env is treated as "no default" -- matching how every command
+    // resolves the default, and so the first working env you create is adopted.
+    let has_default = environment::resolve_default_environment().is_ok();
+    let adopt_default = make_default || !has_default;
+    let kind = if ec.backend.is_native() { "Native" } else { "Container" };
+    anstream::eprintln!("\x1b[1;32m{kind} environment '{}' is ready.\x1b[0m", ec.name);
+    if adopt_default {
+        // Best-effort: the env is already created and usable; a failure to write
+        // the default tag must not turn a successful `new` into an error.
+        if environment::set_default_environment(&ec.name, scope).is_ok() {
+            eprintln!("Set '{}' as the default environment.", ec.name);
+        } else {
+            eprintln!("Note: could not record '{}' as the default; set it with: mim modify --env {} --set-default", ec.name, ec.name);
+        }
+    } else {
+        eprintln!("Make it the default with: mim modify --env {} --set-default", ec.name);
+    }
+    // Surface a broken conda extra (unresolved shared libs) LOUDLY at creation, so a
+    // malformed package build is caught now, not by later running the tool. Shared by
+    // every `new` backend; best-effort, never fails a successful create.
+    doctor::warn_unloadable_extras(scope, &ec.name, ec);
+    Ok(())
+}
+
+pub(crate) fn native_new(
+    scope: Scope,
+    name: Option<String>,
+    lang: Vec<String>,
+    conda_packages: Vec<String>,
+    requested_version: Option<String>,
+    local_runtime: Option<std::path::PathBuf>,
+    cert_bundle: Option<String>,
+    no_init: bool,
+    make_default: bool,
+    verbose: bool,
+    snapshots: &SnapshotPlan,
+) -> Result<()> {
+    let env_name = resolve_new_env_name(scope, name, requested_version.as_deref())?;
+    let guard = NewEnvGuard::begin(scope, &env_name, None)?;
+
+    // Preflight + materialize the CA bundle before the solve, so the host
+    // `pixi` process can trust it. Aborts on an unambiguous problem.
+    let prepared = cert::prepare_for_env(scope, &env_name, cert_bundle.as_deref())?;
+
+    // A new env has no installed programs yet; its toolchain is morloc's core
+    // language-support table plus any `--lang` pins. Provisioning (inside
+    // materialize) yields the concrete morloc version. `--morloc-version` pins
+    // the release; omitted, it defaults to $MORLOC_RELEASE_TAG/latest. A
+    // `--local-runtime` dir is adopted instead of any release.
+    let lang_pins = parse_lang_pins(&lang);
+    let morloc_version = if no_init {
+        None
+    } else {
+        let data_dir = cfg::env_data_dir(scope, &env_name);
+        let lock = adopted_env_lock(&data_dir)?;
+        materialize_native_env(&lock, scope, &env_name, &[], &lang_pins, &conda_packages, requested_version.as_deref(), local_runtime.as_deref(), verbose)?
+            .parse::<Version>()
+            .ok()
+    };
+
+    // Deposit the default stdlib snapshot (for the just-provisioned version) plus
+    // any --modules-file snapshots for on-demand resolution. Never installs
+    // modules; the compiler pulls them at build time.
+    let version_str = morloc_version.as_ref().map(ToString::to_string);
+    deposit_env_snapshots(
+        &provision::Trust::for_env(scope, &env_name),
+        &cfg::env_data_dir(scope, &env_name),
+        version_str.as_deref(),
+        snapshots,
+    )?;
+
+    let mut ec = EnvironmentConfig::new_backend(
+        env_name,
+        Backend::Native,
+        String::new(),
+        None,
+        morloc_version,
+        Vec::new(),
+        conda_packages,
+    );
+    if let Some(lr) = &local_runtime {
+        ec = ec.with_local_runtime(LocalRuntimeConfig { source: lr.to_string_lossy().into_owned() });
+    }
+    if let Some(p) = prepared {
+        p.apply_to(&mut ec);
+    }
+    finalize_new_env(guard, scope, &ec, lang_pins, make_default)
+}
+
+/// Create a container environment whose image is derived from its requirements
+/// (a generated Dockerfile running pixi inside), rather than a pulled/recipe
+/// image. Mirrors `native_new`; the run substrate is unchanged.
+pub(crate) fn container_new_derived(
+    scope: Scope,
+    target: arch::ContainerTarget,
+    name: Option<String>,
+    lang: Vec<String>,
+    system_packages: Vec<String>,
+    conda_packages: Vec<String>,
+    dotfiles: Option<String>,
+    mount_home: Option<String>,
+    shm_size: Option<String>,
+    cert_bundle: Option<String>,
+    base_image: String,
+    requested_version: Option<String>,
+    local_runtime: Option<std::path::PathBuf>,
+    no_init: bool,
+    make_default: bool,
+    snapshots: &SnapshotPlan,
+    flagfile: Option<&str>,
+    build_flags: &[String],
+) -> Result<()> {
+    let engine = target.engine;
+    if shm_size.is_some() && !engine.is_oci() {
+        return Err(shm_size_not_supported());
+    }
+    warn_if_emulated(target.arch);
+    let env_name = resolve_new_env_name(scope, name, requested_version.as_deref())?;
+    let guard = NewEnvGuard::begin(scope, &env_name, Some(engine))?;
+    // The flag file goes in before the image build so its `build:` section
+    // applies to the first build too.
+    install_env_flagfile(scope, &env_name, flagfile)?;
+
+    // Resolve the host home before the (multi-minute) image build, so a bad path
+    // fails fast.
+    let mount_home = match &mount_home {
+        Some(raw) => Some(resolve_mount_home(
+            raw,
+            Some(engine),
+            scope,
+            &cfg::env_data_dir(scope, &env_name),
+        )?),
+        None => None,
+    };
+
+    // Preflight + materialize the CA bundle before the (host-side) pixi lock and
+    // the image build stage it. Aborts on an unambiguous problem.
+    let prepared = cert::prepare_for_env(scope, &env_name, cert_bundle.as_deref())?;
+
+    // Seed the per-env home before the (multi-minute) image build so it exists
+    // for hand-editing straight after `new`, and any --dotfiles error fails fast.
+    // OCI only: apptainer inherits the host $HOME, so it has no env-owned home.
+    if engine.is_oci() || dotfiles.is_some() {
+        let data_dir = cfg::env_data_dir(scope, &env_name);
+        if engine.is_oci() {
+            cfg::ensure_env_home(&data_dir);
+        }
+        if let Some(src) = &dotfiles {
+            apply_dotfiles(Some(engine), &data_dir, src)?;
+        }
+    }
+
+    let lang_pins = parse_lang_pins(&lang);
+    let (built_image, morloc_version) = if no_init {
+        (None, None)
+    } else {
+        let data_dir = cfg::env_data_dir(scope, &env_name);
+        let lock = adopted_env_lock(&data_dir)?;
+        let (image, version) = build_requirement_derived_image(
+            &lock, scope, &env_name, target, &[], &lang_pins, &system_packages, &conda_packages,
+            requested_version.as_deref(), local_runtime.as_deref(), &base_image, build_flags,
+        )?;
+        (Some(image), version.parse::<Version>().ok())
+    };
+
+    // Deposit the default stdlib snapshot plus any --modules-file snapshots into
+    // the env home (mounted into the container at $MORLOC_STATE) for on-demand
+    // resolution; never installs modules.
+    let version_str = morloc_version.as_ref().map(ToString::to_string);
+    deposit_env_snapshots(
+        &provision::Trust::for_env(scope, &env_name),
+        &cfg::env_data_dir(scope, &env_name),
+        version_str.as_deref(),
+        snapshots,
+    )?;
+
+    let mut ec = EnvironmentConfig::new_backend(
+        env_name,
+        Backend::Container(engine),
+        base_image,
+        built_image,
+        morloc_version,
+        system_packages,
+        conda_packages,
+    );
+    if let Some(lr) = &local_runtime {
+        ec = ec.with_local_runtime(LocalRuntimeConfig { source: lr.to_string_lossy().into_owned() });
+    }
+    ec.mount_home = mount_home;
+    ec.arch = Some(target.arch);
+    if let Some(s) = shm_size {
+        ec.shm_size = s;
+    }
+    if let Some(p) = prepared {
+        p.apply_to(&mut ec);
+    }
+    finalize_new_env(guard, scope, &ec, lang_pins, make_default)
+}
+
+/// Create a DEV container environment: provision the tooling (image + pixi env)
+/// around the mounted `source` tree, which the developer builds the compiler from.
+/// Sibling of `container_new_derived`; records a `dev` block so
+/// `run`/`serve`/`info`/`update` treat it as a dev env.
+pub(crate) fn container_new_dev(
+    scope: Scope,
+    target: arch::ContainerTarget,
+    name: Option<String>,
+    source: String,
+    lang: Vec<String>,
+    system_packages: Vec<String>,
+    conda_packages: Vec<String>,
+    dotfiles: Option<String>,
+    mount_home: Option<String>,
+    shm_size: Option<String>,
+    cert_bundle: Option<String>,
+    base_image: String,
+    requested_version: Option<String>,
+    no_init: bool,
+    make_default: bool,
+    snapshots: &SnapshotPlan,
+    flagfile: Option<&str>,
+    build_flags: &[String],
+) -> Result<()> {
+    let engine = target.engine;
+    // A dev env's tooling (the container image + baked toolchain + pixi env) is
+    // provisioned only for docker/podman; the deepest funnel for the OCI-only
+    // contract (native is rejected earlier; apptainer can reach here).
+    if !engine.is_oci() {
+        return Err(dev_requires_oci());
+    }
+    warn_if_emulated(target.arch);
+    let source_path = resolve_dev_source(&source).map_err(ManagerError::EnvError)?;
+    let source = source_path.to_string_lossy().into_owned();
+
+    // A host typically has one dev env, so default its name to `dev` rather than
+    // the version (matching the interactive default).
+    let name = name.or_else(|| Some("dev".to_string()));
+    let env_name = resolve_new_env_name(scope, name, requested_version.as_deref())?;
+    let guard = NewEnvGuard::begin(scope, &env_name, Some(engine))?;
+    install_env_flagfile(scope, &env_name, flagfile)?;
+    // Resolve the host home before the image build, so a bad path fails fast.
+    let mount_home = match &mount_home {
+        Some(raw) => Some(resolve_mount_home(
+            raw,
+            Some(engine),
+            scope,
+            &cfg::env_data_dir(scope, &env_name),
+        )?),
+        None => None,
+    };
+    // Preflight + materialize the CA bundle before the image build.
+    let prepared = cert::prepare_for_env(scope, &env_name, cert_bundle.as_deref())?;
+    // Seed the per-env home (and any --dotfiles) before provisioning the tooling.
+    let data_dir = cfg::env_data_dir(scope, &env_name);
+    cfg::ensure_env_home(&data_dir);
+    if let Some(src) = &dotfiles {
+        apply_dotfiles(Some(engine), &data_dir, src)?;
+    }
+    let lang_pins = parse_lang_pins(&lang);
+
+    let (built_image, morloc_version) = if no_init {
+        (None, None)
+    } else {
+        let stdlib = resolve_stdlib_version(&provision::Trust::for_env(scope, &env_name), requested_version.as_deref())?;
+        // A brand-new env has no installed programs yet, so no program specs.
+        let data_dir = cfg::env_data_dir(scope, &env_name);
+        let lock = adopted_env_lock(&data_dir)?;
+        let image_tag = build_dev_container_image(
+            &lock, scope, &env_name, target, &[], &source_path, &lang_pins, &system_packages,
+            &conda_packages, &stdlib, &base_image, build_flags,
+        )?;
+        (Some(image_tag), stdlib.parse::<Version>().ok())
+    };
+
+    // Deposit the default stdlib snapshot plus any --modules-file snapshots into
+    // the env home (mounted into the container at $MORLOC_STATE); never installs.
+    let version_str = morloc_version.as_ref().map(ToString::to_string);
+    deposit_env_snapshots(&provision::Trust::for_env(scope, &env_name), &data_dir, version_str.as_deref(), snapshots)?;
+
+    let dev = DevConfig { source };
+
+    let mut ec = EnvironmentConfig::new_backend(
+        env_name,
+        Backend::Container(engine),
+        base_image,
+        built_image,
+        morloc_version,
+        system_packages,
+        conda_packages,
+    )
+    .with_dev(dev);
+    ec.mount_home = mount_home;
+    ec.arch = Some(target.arch);
+    if let Some(s) = shm_size {
+        ec.shm_size = s;
+    }
+    if let Some(p) = prepared {
+        p.apply_to(&mut ec);
+    }
+    // Stage the dependency agent into the runtime-bin mount unless this was a
+    // --no-init dry run (nothing to provision against yet).
+    if !no_init {
+        stage_dev_agent(scope, &ec.name, target.arch)?;
+    }
+    finalize_new_env(guard, scope, &ec, lang_pins, make_default)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -471,4 +834,5 @@ pub(crate) mod tests {
         assert!(engine_objects(Some(&apptainer)).is_empty());
         drop(guard);
     }
+
 }

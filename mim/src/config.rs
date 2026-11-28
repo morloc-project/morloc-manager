@@ -781,6 +781,18 @@ pub(crate) fn flag_source(scope: Scope, name: &str, flagfile: Option<&str>) -> R
     }
 }
 
+/// Install `flagfile`, if given, as the environment's env.flags.yaml.
+pub(crate) fn install_env_flagfile(scope: Scope, name: &str, flagfile: Option<&str>) -> Result<()> {
+    if let Some(f) = flagfile {
+        install_flag_file(
+            std::path::Path::new(f),
+            &env_flags_yaml_path(scope, name),
+        )?;
+        eprintln!("Installed {f} as the engine flag file of '{name}'.");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

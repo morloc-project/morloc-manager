@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use crate::config as cfg;
 use crate::error::{ManagerError, Result};
 use crate::types::ContainerEngine;
+use crate::dotfiles;
 
 /// Manifest filename, at the root of the env state dir (`<data_dir>`).
 const MANIFEST_FILE: &str = "dotfiles.json";
@@ -267,6 +268,17 @@ fn copy_recording(
     Ok(())
 }
 
+/// Copy a user dotfiles directory into the environment's home (`<data_dir>/home`,
+/// the docker/podman shell `$HOME`), recording what was written so it can be
+/// removed again. Rejected on apptainer and native (see `dotfiles_not_supported`).
+pub(crate) fn apply_dotfiles(
+    engine: Option<ContainerEngine>,
+    data_dir: &std::path::Path,
+    src: &str,
+) -> Result<()> {
+    dotfiles::apply(engine, data_dir, src)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,5 +496,14 @@ mod tests {
         let err = apply(Some(ContainerEngine::Podman), env.path(), "/no/such/dotfiles")
             .unwrap_err();
         assert!(err.to_string().contains("not a directory"), "got: {err}");
+    }
+
+    #[test]
+    fn apply_dotfiles_rejects_non_oci() {
+        // The engine gate fires before any filesystem check, so bogus paths are
+        // fine here: native (None) and apptainer both reject.
+        let d = std::path::Path::new("/nonexistent");
+        assert!(apply_dotfiles(None, d, "/whatever").is_err());
+        assert!(apply_dotfiles(Some(ContainerEngine::Apptainer), d, "/whatever").is_err());
     }
 }

@@ -9,6 +9,12 @@ use crate::error::{ManagerError, Result};
 use crate::serve;
 use crate::types::*;
 use crate::paths;
+use crate::provision::is_latest_spec;
+use crate::provision::strip_v_prefix;
+use std::collections::HashSet;
+
+use crate::config as cfg;
+use crate::environment;
 
 // ======================================================================
 // Public types
@@ -689,9 +695,136 @@ pub(crate) fn installed_program_names(data_dir: &std::path::Path) -> std::collec
     names
 }
 
+/// The environment name to use when none is given, derived from the requested
+/// morloc version: "latest" when tracking the latest release, else "v<version>"
+/// (e.g. --morloc-version 0.90.0 -> "v0.90.0"). The name reflects the REQUESTED
+/// spec, which is always known before provisioning; `ls`/`info` show the
+/// resolved version in brackets, which may differ (name `v0.90.0` can resolve to
+/// `[0.90.2]`).
+pub(crate) fn default_env_name_for_version(requested: Option<&str>) -> String {
+    match requested {
+        None => "latest".to_string(),
+        Some(v) if is_latest_spec(v) => "latest".to_string(),
+        Some(v) => format!("v{}", strip_v_prefix(v)),
+    }
+}
+
+/// Resolve, validate, and dedup-check a new environment's name (shared by the
+/// native and container `new` paths). When no name is given it is derived from
+/// `requested_version` (see `default_env_name_for_version`). An existing
+/// environment of the same name is an error -- `new` never modifies an existing
+/// env (use `modify`, or remove it first).
+pub(crate) fn resolve_new_env_name(
+    scope: Scope,
+    name: Option<String>,
+    requested_version: Option<&str>,
+) -> Result<String> {
+    let env_name = name.unwrap_or_else(|| default_env_name_for_version(requested_version));
+    if env_name.is_empty() {
+        return Err(ManagerError::EnvError("Environment name cannot be empty".to_string()));
+    }
+    environment::validate_env_name(&env_name)?;
+    if cfg::env_config_path(scope, &env_name).is_file()
+        || cfg::env_config_path_legacy_json(scope, &env_name).is_file()
+    {
+        return Err(ManagerError::EnvError(format!(
+            "Environment '{env_name}' already exists. Change it with \
+             'mim modify --env {env_name} ...', or remove it first with \
+             'mim rm {env_name}'."
+        )));
+    }
+    Ok(env_name)
+}
+
+/// Fail unless this process can write the system scope: both its config tree
+/// and its data tree, since system environments keep state in each.
+pub(crate) fn check_system_write_access() -> Result<()> {
+    for dir in [cfg::config_dir(Scope::System), cfg::data_dir(Scope::System)] {
+        if !cfg::dir_writable(&dir) {
+            return Err(ManagerError::ConfigPermissionDenied(format!(
+                "{}. System-scope operations require root. Re-run with sudo",
+                dir.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a command that changes environment `name` in `scope` when the caller
+/// cannot write that scope. Called before any side effect, so a refused command
+/// leaves nothing half-applied. Anyone may use a system environment; only
+/// whoever can write it may change it.
+pub(crate) fn require_env_writable(scope: Scope, name: &str, action: &str) -> Result<()> {
+    if scope == Scope::Local {
+        return Ok(());
+    }
+    check_system_write_access().map_err(|_| {
+        ManagerError::ConfigPermissionDenied(format!(
+            "'{name}' is a system environment; {action} changes it and requires root. \
+             Re-run with sudo, or ask an administrator"
+        ))
+    })
+}
+
+/// Resolve an environment by explicit `--env` name or fall back to the default
+/// environment.
+pub(crate) fn resolve_env_or_default(name: Option<String>) -> Result<(String, Scope, EnvironmentConfig)> {
+    match name {
+        Some(n) => {
+            let scope = cfg::find_env_scope(&n)?;
+            let ec = cfg::read_env_config(scope, &n)?;
+            Ok((n, scope, ec))
+        }
+        None => environment::resolve_default_environment(),
+    }
+}
+
+/// The container engine a config names, if any. A config whose default
+/// backend is native names none, so a container environment created on a host
+/// that cannot run native ones falls through to auto-detection rather than
+/// failing on the stale default.
+pub(crate) fn configured_container_engine(cfg: Option<Config>) -> Option<ContainerEngine> {
+    cfg.and_then(|c| c.backend.container_engine())
+}
+
+/// The base images `nuke --images` may remove: those of the removed
+/// environments, each in its own engine's store, that no remaining environment
+/// still references. Only the OCI engines keep a store of pulled images.
+pub(crate) fn images_to_remove(
+    removed: &[(ContainerEngine, String)],
+    still_used: &HashSet<String>,
+) -> Vec<(ContainerEngine, String)> {
+    let mut out: Vec<(ContainerEngine, String)> = Vec::new();
+    for (engine, image) in removed {
+        if engine.is_oci() && !still_used.contains(image) && !out.contains(&(*engine, image.clone())) {
+            out.push((*engine, image.clone()));
+        }
+    }
+    out
+}
+
+/// Every image an environment refers to, in every scope this user can read.
+pub(crate) fn images_in_use() -> HashSet<String> {
+    let mut used = HashSet::new();
+    for scope in [Scope::Local, Scope::System] {
+        for name in cfg::list_env_names(scope) {
+            if let Ok(ec) = cfg::read_env_config(scope, &name) {
+                used.insert(ec.base_image.clone());
+                used.extend(ec.original_image.clone());
+                used.extend(ec.built_image.clone());
+            }
+        }
+    }
+    used
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::add_env;
+    use crate::test_fixtures::write_default;
+    use crate::test_fixtures::ScopeFixture;
+    use crate::test_fixtures::running_as_root;
     use std::path::Path;
 
     #[test]
@@ -880,5 +1013,103 @@ mod tests {
         // absence is not an error, it is an empty set.
         let dir = tempfile::tempdir().unwrap();
         assert!(installed_program_names(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn default_env_name_tracks_requested_version() {
+        // No version tracks latest -> a rolling `latest` env.
+        assert_eq!(default_env_name_for_version(None), "latest");
+        assert_eq!(default_env_name_for_version(Some("latest")), "latest");
+        assert_eq!(default_env_name_for_version(Some("LATEST")), "latest");
+        // A concrete version is prefixed with `v`; an existing `v` is not doubled.
+        assert_eq!(default_env_name_for_version(Some("0.90.0")), "v0.90.0");
+        assert_eq!(default_env_name_for_version(Some("v0.90.0")), "v0.90.0");
+        assert_eq!(default_env_name_for_version(Some(" 0.90.0 ")), "v0.90.0");
+        // Names are valid env names (alphanumeric + dots).
+        assert!(environment::validate_env_name(&default_env_name_for_version(Some("0.90.0"))).is_ok());
+    }
+
+    #[test]
+    fn a_system_environment_is_writable_only_by_who_can_write_its_trees() {
+        if running_as_root() {
+            return;
+        }
+        let _open = ScopeFixture::new(false);
+        assert!(require_env_writable(Scope::System, "sys", "x").is_ok());
+        drop(_open);
+        let _locked = ScopeFixture::new(true);
+        let err = require_env_writable(Scope::System, "sys", "`mim install`").unwrap_err();
+        assert!(err.to_string().contains("system environment"), "{err}");
+        assert!(require_env_writable(Scope::Local, "sys", "x").is_ok());
+    }
+
+    /// The data tree alone being read-only (a config tree a group may write)
+    /// still refuses: system environments keep state in both.
+    #[test]
+    fn a_read_only_system_data_tree_refuses_writes() {
+        if running_as_root() {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let f = ScopeFixture::new(false);
+        let data = f.tmp.path().join("system").join("data");
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(check_system_write_access().is_err());
+    }
+
+    /// A config left saying `native` from another host names no container
+    /// engine, so creating a container environment auto-detects one instead of
+    /// failing on the stale default.
+    #[test]
+    fn a_native_default_names_no_container_engine() {
+        let native = Config { default_env: None, backend: Backend::Native };
+        assert_eq!(configured_container_engine(Some(native)), None);
+        let podman = Config { default_env: None, backend: Backend::Container(ContainerEngine::Podman) };
+        assert_eq!(configured_container_engine(Some(podman)), Some(ContainerEngine::Podman));
+        assert_eq!(configured_container_engine(None), None);
+    }
+
+    /// A base image a remaining environment uses is kept, each removed one goes
+    /// from its own engine's store, and Apptainer has no store to clean.
+    #[test]
+    fn nuke_removes_only_base_images_nothing_else_uses() {
+        let removed = vec![
+            (ContainerEngine::Docker, "ubuntu:24.04".to_string()),
+            (ContainerEngine::Podman, "debian:bookworm-slim".to_string()),
+            (ContainerEngine::Podman, "debian:bookworm-slim".to_string()),
+            (ContainerEngine::Docker, "shared:1".to_string()),
+            (ContainerEngine::Apptainer, "/sif/base.sif".to_string()),
+        ];
+        let still_used: HashSet<String> = ["shared:1".to_string()].into_iter().collect();
+        assert_eq!(
+            images_to_remove(&removed, &still_used),
+            vec![
+                (ContainerEngine::Docker, "ubuntu:24.04".to_string()),
+                (ContainerEngine::Podman, "debian:bookworm-slim".to_string()),
+            ]
+        );
+    }
+
+    /// What `ls` and `info` mark as the default is what a command with no
+    /// --env runs in: a personal config with no default (or a stale one)
+    /// falls through to the machine-wide default.
+    #[test]
+    fn the_displayed_default_is_the_one_commands_use() {
+        let _f = ScopeFixture::new(false);
+        write_default(Scope::System, Some("sys"));
+        write_default(Scope::Local, None);
+        assert_eq!(environment::effective_default(), Some(("sys".to_string(), Scope::System)));
+        assert_eq!(environment::default_in(Scope::System).as_deref(), Some("sys"));
+        assert_eq!(environment::default_in(Scope::Local), None);
+        let (name, scope, _) = environment::resolve_default_environment().unwrap();
+        assert_eq!((name.as_str(), scope), ("sys", Scope::System));
+
+        write_default(Scope::Local, Some("gone"));
+        assert_eq!(environment::effective_default(), Some(("sys".to_string(), Scope::System)));
+
+        // A personal environment of the same name is the one that runs.
+        add_env(Scope::Local, "sys");
+        assert_eq!(environment::effective_default(), Some(("sys".to_string(), Scope::Local)));
+        assert_eq!(environment::default_in(Scope::System), None);
     }
 }

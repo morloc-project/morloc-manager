@@ -557,21 +557,6 @@ fn resource_args(res: &ResourceSpec) -> Vec<String> {
     args
 }
 
-#[cfg(test)]
-mod resource_tests {
-    use super::*;
-
-    #[test]
-    fn an_unset_resource_is_left_to_the_cluster_default() {
-        let none = ResourceSpec { mem_gb: -1, time_s: -1, cpus: -1, gpus: 0 };
-        assert!(resource_args(&none).is_empty());
-        let zero = ResourceSpec { mem_gb: 0, time_s: 0, cpus: 0, gpus: 0 };
-        assert_eq!(resource_args(&zero), ["--mem=0G", "--time=0-00:00:00"]);
-        let all = ResourceSpec { mem_gb: 32, time_s: 90061, cpus: 8, gpus: 2 };
-        assert_eq!(resource_args(&all), ["--mem=32G", "--time=1-01:01:01", "--cpus-per-task=8", "--gres=gpu:2"]);
-    }
-}
-
 /// Fixed in-container path the SLURM bridge socket is bind-mounted to.
 /// libmorloc.so reads this via `MORLOC_BRIDGE_SOCKET` (set when
 /// `mim run --slurm-bridge` is in effect).
@@ -642,4 +627,19 @@ pub(crate) fn setup_slurm_bridge(ec: &EnvironmentConfig) -> crate::error::Result
         BridgeConfig { morloc_manager_exe, env_name: ec.name.clone() },
     )
     .map_err(|e| ManagerError::EnvError(format!("spawn slurm bridge: {e}")))
+}
+
+#[cfg(test)]
+mod resource_tests {
+    use super::*;
+
+    #[test]
+    fn an_unset_resource_is_left_to_the_cluster_default() {
+        let none = ResourceSpec { mem_gb: -1, time_s: -1, cpus: -1, gpus: 0 };
+        assert!(resource_args(&none).is_empty());
+        let zero = ResourceSpec { mem_gb: 0, time_s: 0, cpus: 0, gpus: 0 };
+        assert_eq!(resource_args(&zero), ["--mem=0G", "--time=0-00:00:00"]);
+        let all = ResourceSpec { mem_gb: 32, time_s: 90061, cpus: 8, gpus: 2 };
+        assert_eq!(resource_args(&all), ["--mem=32G", "--time=1-01:01:01", "--cpus-per-task=8", "--gres=gpu:2"]);
+    }
 }

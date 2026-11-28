@@ -249,8 +249,8 @@ fn module_depth(rel: &str) -> usize {
 }
 
 /// Code below the crate root names what it uses by its module, never through
-/// the root: an item reachable as `crate::x` from a module lives in the binary's
-/// root file, which every module would then depend on.
+/// the root, and only the command line names the command line: the logic
+/// beneath it must not depend on how it is invoked.
 #[test]
 fn no_module_reaches_into_the_crate_root() {
     let modules = module_names();
@@ -267,8 +267,10 @@ fn no_module_reaches_into_the_crate_root() {
             text.push('\n');
             numbers.push(*n);
         }
+        let in_cli = rel.starts_with("cli/");
         for (line, head) in root_paths(&code_only(&text), module_depth(&rel)) {
-            if head != "self" && !modules.contains(&head) {
+            let reachable = head == "self" || (modules.contains(&head) && (head != "cli" || in_cli));
+            if !reachable {
                 offenders.push(format!("{rel}:{}: {head}", numbers[line - 1]));
             }
         }
@@ -295,4 +297,96 @@ fn every_root_path_form_is_seen() {
     assert_eq!(module_depth("serve/mod.rs"), 1);
     assert_eq!(module_depth("serve/leader.rs"), 2);
     assert_eq!(module_depth("paths.rs"), 1);
+}
+
+/// Sites that write to the terminal (macros or the standard stream handles) or
+/// end the process, per file outside the command line. The command line decides
+/// what the user sees and how the process ends; these are what is left to lift
+/// out of the logic beneath it.
+/// A count may only fall: lower it here when it does.
+const OUTPUT_SITES: &[(&str, usize)] = &[
+    ("bridge.rs", 2),
+    ("cert.rs", 8),
+    ("clean.rs", 5),
+    ("config.rs", 1),
+    ("container.rs", 8),
+    ("creating.rs", 7),
+    ("demos.rs", 5),
+    ("doctor.rs", 29),
+    ("dotfiles.rs", 2),
+    ("envagent.rs", 10),
+    ("environment.rs", 5),
+    ("envlock.rs", 1),
+    ("fhs.rs", 1),
+    ("freeze.rs", 15),
+    ("inputs.rs", 2),
+    ("localdeps.rs", 1),
+    ("materialize/image.rs", 12),
+    ("materialize/mod.rs", 6),
+    ("materialize/native.rs", 3),
+    ("materialize/store.rs", 2),
+    ("paths.rs", 2),
+    ("provision.rs", 3),
+    ("requirements.rs", 3),
+    ("runner/capture.rs", 1),
+    ("runner/in_container.rs", 17),
+    ("runner/native.rs", 12),
+    ("runtime_source.rs", 1),
+    ("serve/eval.rs", 1),
+    ("serve/mod.rs", 24),
+    ("serve/state.rs", 4),
+];
+
+fn output_sites(code: &str) -> usize {
+    let mut n = 0;
+    for pat in ["print!", "println!", "eprint!", "eprintln!", "dbg!", "stdout()", "stderr()", "process::exit(", "process::abort("] {
+        let mut from = 0;
+        while let Some(off) = code[from..].find(pat) {
+            let pos = from + off;
+            let before = code[..pos].chars().next_back();
+            if !before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                n += 1;
+            }
+            from = pos + pat.len();
+        }
+    }
+    n
+}
+
+#[test]
+fn output_stays_with_the_command_line() {
+    let mut actual: Vec<(String, usize)> = Vec::new();
+    for (path, lines) in production_sources() {
+        let rel = src_relative(&path);
+        if rel.starts_with("cli/") || rel == "main.rs" {
+            continue;
+        }
+        let text: String = lines.iter().map(|(_, l)| format!("{l}\n")).collect();
+        let n = output_sites(&code_only(&text));
+        if n > 0 {
+            actual.push((rel, n));
+        }
+    }
+    let mut problems = Vec::new();
+    for (file, n) in &actual {
+        let allowed = OUTPUT_SITES.iter().find(|(f, _)| f == file).map_or(0, |(_, a)| *a);
+        if *n > allowed {
+            problems.push(format!("{file}: {n} output sites, {allowed} allowed; return the text to the command line instead"));
+        } else if *n < allowed {
+            problems.push(format!("{file}: {n} output sites; lower its allowance from {allowed}"));
+        }
+    }
+    for (file, allowed) in OUTPUT_SITES {
+        if !actual.iter().any(|(f, _)| f == file) {
+            problems.push(format!("{file}: no output sites; remove its allowance of {allowed}"));
+        }
+    }
+    assert!(problems.is_empty(), "{}\nactual:\n{}", problems.join("\n"),
+        actual.iter().map(|(f, n)| format!("    (\"{f}\", {n}),")).collect::<Vec<_>>().join("\n"));
+}
+
+#[test]
+fn output_sites_are_counted_in_code_only() {
+    let code = code_only("println!(\"a\"); // eprintln!(\"b\")\nlet s = \"print!\"; my_print!(x); std::process::exit(1);\nwriteln!(io::stderr(), \"c\");\n");
+    assert_eq!(output_sites(&code), 3);
 }

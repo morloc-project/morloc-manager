@@ -1,7 +1,9 @@
 //! Serving an environment: launching the server, finding it, its logs.
 
 pub mod leader;
+pub mod eval;
 pub mod plan;
+pub mod state;
 
 use std::fs;
 use std::path::Path;
@@ -799,6 +801,29 @@ pub fn dump_err_files(logs_dir: &Path) -> Result<()> {
         if let Ok(buf) = fs::read(p) {
             let _ = lock.write_all(&buf);
         }
+    }
+    Ok(())
+}
+
+/// Print (and optionally follow) a native serve's logfile via `tail`.
+pub(crate) fn tail_file(path: &std::path::Path, follow: bool) -> Result<()> {
+    if !path.exists() {
+        return Err(ManagerError::EnvError(format!(
+            "no serve log at {} (is it serving?)",
+            path.display()
+        )));
+    }
+    let mut args = vec!["-n".to_string(), "200".to_string()];
+    if follow {
+        args.push("-f".to_string());
+    }
+    args.push(path.to_string_lossy().to_string());
+    let status = Command::new("tail")
+        .args(&args)
+        .status()
+        .map_err(|e| ManagerError::EnvError(format!("could not run tail: {e}")))?;
+    if !status.success() {
+        return Err(ManagerError::EnvError("tail failed".to_string()));
     }
     Ok(())
 }

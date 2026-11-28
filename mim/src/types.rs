@@ -1384,4 +1384,38 @@ run:
         assert!(!plain.is_local_runtime());
         assert!(!serde_yaml::to_string(&plain).unwrap().contains("local_runtime:"));
     }
+
+    #[test]
+    fn env_config_dev_block_round_trips() {
+        let ec = EnvironmentConfig::new_backend(
+            "mydev".to_string(),
+            Backend::Container(ContainerEngine::Podman),
+            CONTAINER_BASE_IMAGE.to_string(),
+            Some("localhost/morloc-env:mydev".to_string()),
+            Some(Version::new(0, 98, 1)),
+            Vec::new(),
+            Vec::new(),
+        )
+        .with_dev(DevConfig {
+            source: "/home/z/src/morloc".to_string(),
+        });
+        assert!(ec.is_dev());
+        let yaml = serde_yaml::to_string(&ec).unwrap();
+        let back: EnvironmentConfig = serde_yaml::from_str(&yaml).unwrap();
+        assert!(back.is_dev());
+        let dev = back.dev.unwrap();
+        assert_eq!(dev.source, "/home/z/src/morloc");
+        // A non-dev env omits the block entirely (skip_serializing_if).
+        let plain = EnvironmentConfig::new_backend(
+            "rel".to_string(),
+            Backend::Native,
+            String::new(),
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+        );
+        assert!(!plain.is_dev());
+        assert!(!serde_yaml::to_string(&plain).unwrap().contains("dev:"));
+    }
 }
