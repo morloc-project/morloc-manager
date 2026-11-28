@@ -28,7 +28,7 @@ pub fn serve_environment(
     image: &str,
     data_dir: &str,
     container_name: &str,
-    launch: &str,
+    labels: &[(String, String)],
     ports: &[(u16, u16)],
     publish_host: Option<&str>,
     network: Option<&str>,
@@ -40,6 +40,11 @@ pub fn serve_environment(
     mount_home: Option<&str>,
     platform: Option<Arch>,
 ) -> Result<()> {
+    let launch = labels
+        .iter()
+        .find(|(k, _)| k == crate::container::LAUNCH_LABEL)
+        .map(|(_, v)| v.as_str())
+        .ok_or_else(|| ManagerError::EnvError("a serve is launched with a launch mark".to_string()))?;
     if matches!(engine, ContainerEngine::Apptainer) {
         // Apptainer already runs in the host netns; `network`/`publish_host`
         // don't apply -- the nexus `--http-host` in `command` is the bind.
@@ -101,7 +106,7 @@ pub fn serve_environment(
 
     let suffix = crate::selinux::volume_suffix(crate::selinux::detect_selinux());
     let cfg = serve_run_config(
-        engine, image, data_dir, container_name, launch, ports, publish_host, network, extra_flags, shm_size,
+        engine, image, data_dir, container_name, labels, ports, publish_host, network, extra_flags, shm_size,
         user_env, secret_env, command, mount_home, suffix, platform,
     )?;
 
@@ -255,8 +260,6 @@ pub fn stop_serve_container(store: &ContainerStore, name: &str, launch: &str, ve
     Ok(())
 }
 
-/// Build the serve container name for an environment.
-/// Format: morloc-serve-<username>-<envname>
 /// The kernel-exported hostname (trimmed), falling back to `localhost`. Read
 /// from `/proc/sys/kernel/hostname` -- cheaper than spawning `/bin/hostname`
 /// and avoids dragging in a new `nix` feature.
@@ -268,38 +271,31 @@ pub fn system_hostname() -> String {
         .unwrap_or_else(|| "localhost".to_string())
 }
 
-/// The current user's login name, for namespacing serve containers. Under
-/// sudo that is the invoking user, so `sudo mim start` names its container
-/// after the person who ran it and their own `mim status` finds it.
-fn current_user() -> String {
-    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let sudo_user = nix::unistd::geteuid().is_root().then(|| var("SUDO_USER")).flatten();
-    serve_user_from(sudo_user, var("USER").or_else(|| var("LOGNAME")))
+/// SERVE-3: the container a serve of `env` in `scope` runs as: named for
+/// the system scope, or for the effective uid that serves a local one, so
+/// that no two scopes or uids share a name.
+pub fn serve_container_name(scope: Scope, env: &str) -> String {
+    container_name_for(scope, env, nix::unistd::geteuid().as_raw())
 }
 
-/// The user component of a serve container name: the sudo invoker when there
-/// is one, else the login name, with anything a container name cannot hold
-/// mapped to `_`.
-fn serve_user_from(sudo_user: Option<String>, login: Option<String>) -> String {
-    let user = sudo_user.or(login).unwrap_or_else(|| "unknown".to_string());
-    user.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || "_.-".contains(c) { c } else { '_' })
-        .collect()
+fn container_name_for(scope: Scope, env: &str, uid: u32) -> String {
+    match scope {
+        Scope::System => format!("morloc-serve-system-{env}"),
+        Scope::Local => format!("morloc-serve-u{uid}-{env}"),
+    }
 }
 
-pub fn serve_container_name(env_name: &str) -> String {
-    format!("{}{env_name}", serve_container_prefix())
-}
-
-/// The prefix used to filter all serve containers for the current user.
-pub fn serve_container_prefix() -> String {
-    format!("morloc-serve-{}-", current_user())
-}
-
-/// Extract the environment name from a serve container name.
-pub fn env_name_from_container(container_name: &str) -> &str {
-    let prefix = serve_container_prefix();
-    container_name.strip_prefix(&prefix).unwrap_or(container_name)
+/// The labels of a serve of `env` in `scope`, launched as `launch` by `uid`.
+pub fn serve_labels(scope: Scope, env: &str, uid: u32, launch: &str) -> Vec<(String, String)> {
+    [
+        (crate::container::LAUNCH_LABEL, launch.to_string()),
+        (crate::container::SCOPE_LABEL, state::scope_label(scope).to_string()),
+        (crate::container::ENV_LABEL, env.to_string()),
+        (crate::container::UID_LABEL, uid.to_string()),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect()
 }
 
 #[derive(serde::Serialize)]
@@ -322,80 +318,6 @@ pub struct ServeContainerInfo {
     pub url: String,
 }
 
-/// Query running serve containers and return structured info.
-pub fn query_serve_containers(engine: ContainerEngine, verbose: bool) -> Result<Vec<ServeContainerInfo>> {
-    if matches!(engine, ContainerEngine::Apptainer) {
-        if verbose {
-            let exe = engine_executable(engine);
-            eprintln!("[mim] {exe} instance list --json");
-        }
-        return Ok(apptainer_list_serve_instances());
-    }
-    let exe = engine_executable(engine);
-    let fmt = "{{.Names}}\t{{.Status}}\t{{.Ports}}";
-    let prefix = serve_container_prefix();
-    let filter = format!("name={prefix}");
-    if verbose {
-        eprintln!("[mim] {exe} ps -a --filter {filter} --format '{fmt}'");
-    }
-    let output = Command::new(exe)
-        .args([
-            "ps", "-a", "--filter", &filter, "--format", fmt,
-        ])
-        // Use /tmp as cwd to avoid podman "cannot chdir" failures when the
-        // current directory is inaccessible (e.g. another user's home).
-        .current_dir("/tmp")
-        .output()
-        .map_err(|e| ManagerError::EngineError {
-            engine,
-            code: 1,
-            stderr: format!("Failed to list containers: {e}"),
-        })?;
-    if !output.status.success() {
-        return Err(ManagerError::EngineError {
-            engine,
-            code: exit_code_to_int(output.status),
-            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-        });
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    Ok(parse_ps_serve_lines(&text))
-}
-
-/// Parse the tab-separated `Names\tStatus\tPorts` output of `docker/podman ps`
-/// into serve-container records.
-///
-/// Ports is optional: host-network containers have no port mapping, so podman
-/// emits an empty final field, and trimming the whole blob strips the last
-/// line's trailing tab. Requiring only Names+Status keeps such containers (any
-/// line's, not just the first) from being silently dropped.
-fn parse_ps_serve_lines(text: &str) -> Vec<ServeContainerInfo> {
-    let mut result = Vec::new();
-    for line in text.lines() {
-        let line = line.trim_end_matches(['\r', '\n']);
-        if line.is_empty() {
-            continue;
-        }
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() >= 2 {
-            let name = parts[0];
-            let status = parts[1];
-            let ports = parts.get(2).copied().unwrap_or("");
-            let env = env_name_from_container(name);
-            result.push(ServeContainerInfo {
-                name: name.to_string(),
-                env: env.to_string(),
-                ports: if ports.is_empty() { "-".to_string() } else { ports.to_string() },
-                status: status.to_string(),
-                mode: "-".to_string(),
-                modules: "-".to_string(),
-                url: "-".to_string(),
-            });
-        }
-    }
-    result
-}
-
 /// The container a served environment runs in.
 ///
 /// A served pliable environment needs the same three-way mount the run path
@@ -410,7 +332,7 @@ fn serve_run_config(
     image: &str,
     data_dir: &str,
     container_name: &str,
-    launch: &str,
+    labels: &[(String, String)],
     ports: &[(u16, u16)],
     publish_host: Option<&str>,
     network: Option<&str>,
@@ -435,7 +357,7 @@ fn serve_run_config(
     };
     let serve = crate::runner::launch::Serve {
         name: container_name,
-        launch,
+        labels,
         ports,
         publish_host,
         network,
@@ -701,53 +623,6 @@ pub fn apptainer_instance_running(name: &str) -> std::result::Result<bool, Strin
     Ok(instances.iter().any(|i| i.get("instance").and_then(|v| v.as_str()) == Some(name)))
 }
 
-/// List Apptainer instances whose names begin with the morloc serve prefix.
-/// Parses `apptainer instance list --json`.
-pub fn apptainer_list_serve_instances() -> Vec<ServeContainerInfo> {
-    let exe = engine_executable(ContainerEngine::Apptainer);
-    let output = Command::new(exe)
-        .args(["instance", "list", "--json"])
-        .current_dir("/tmp")
-        .output();
-    let Ok(o) = output else {
-        return Vec::new();
-    };
-    if !o.status.success() {
-        return Vec::new();
-    }
-    // Apptainer's JSON is `{"instances": [{"instance": "name", ...}, ...]}`.
-    let text = String::from_utf8_lossy(&o.stdout);
-    let parsed: serde_json::Value = match serde_json::from_str(&text) {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
-    };
-    let prefix = serve_container_prefix();
-    let mut result = Vec::new();
-    if let Some(arr) = parsed.get("instances").and_then(|v| v.as_array()) {
-        for entry in arr {
-            let name = entry
-                .get("instance")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            if !name.starts_with(&prefix) {
-                continue;
-            }
-            let env = env_name_from_container(&name).to_string();
-            result.push(ServeContainerInfo {
-                name,
-                env,
-                ports: "-".to_string(),
-                status: "Up".to_string(),
-                mode: "-".to_string(),
-                modules: "-".to_string(),
-                url: "-".to_string(),
-            });
-        }
-    }
-    result
-}
-
 /// Read the Apptainer per-instance log file. Apptainer has no `logs`
 /// subcommand; logs live at
 /// `~/.apptainer/instances/logs/<host>/<user>/<instance>/<instance>.{out,err}`.
@@ -755,15 +630,17 @@ pub fn apptainer_list_serve_instances() -> Vec<ServeContainerInfo> {
 /// `follow` is honored on a best-effort basis: if true, we tail -f the .out
 /// file (mirroring the OCI path which interleaves stdout/stderr to stdout).
 pub fn apptainer_logs(instance_name: &str, follow: bool) -> Result<()> {
+    // Apptainer keeps an instance's logs under the account that runs it.
     let host = system_hostname();
-    let user = current_user();
-    let home = dirs::home_dir().ok_or_else(|| {
-        ManagerError::EnvError("Cannot determine home directory".to_string())
-    })?;
-    let log_dir = home
+    let user = nix::unistd::User::from_uid(nix::unistd::geteuid())
+        .ok()
+        .flatten()
+        .ok_or_else(|| ManagerError::EnvError("cannot look up the account mim runs as".to_string()))?;
+    let log_dir = user
+        .dir
         .join(".apptainer/instances/logs")
         .join(host)
-        .join(&user)
+        .join(&user.name)
         .join(instance_name);
     let out_path = log_dir.join(format!("{instance_name}.out"));
     let err_path = log_dir.join(format!("{instance_name}.err"));
@@ -879,15 +756,6 @@ pub(crate) fn tail_file(path: &std::path::Path, follow: bool) -> Result<()> {
 mod tests {
     
 
-    #[test]
-    fn a_serve_container_is_named_after_the_sudo_invoker() {
-        let some = |v: &str| Some(v.to_string());
-        assert_eq!(serve_user_from(some("alice"), some("root")), "alice");
-        assert_eq!(serve_user_from(None, some("bob")), "bob");
-        assert_eq!(serve_user_from(None, None), "unknown");
-        // A container name holds only [a-zA-Z0-9_.-].
-        assert_eq!(serve_user_from(None, some("DOMAIN\\j doe")), "DOMAIN_j_doe");
-    }
     use super::*;
     use crate::test_fixtures::argv_text;
 
@@ -900,19 +768,39 @@ mod tests {
         let cmd = vec!["morloc-nexus".to_string()];
         let start = || {
             serve_environment(
-                ContainerEngine::Docker, false, "img", &d, "morloc-serve-u-e", "L", &[(8080, 8080)], None, None, &[],
+                ContainerEngine::Docker, false, "img", &d, "morloc-serve-u-e", &serve_labels(Scope::Local, "e", 1000, "L"), &[(8080, 8080)], None, None, &[],
                 &None, &[], &[], &cmd, None, None,
             )
             .unwrap_err()
             .to_string()
         };
         let held = {
-            let _answer = crate::container::test_engine::answer_inspect(Ok("id\tfalse\t<no value>"));
+            let _answer = crate::container::test_engine::answer_inspect(Ok("id\t/morloc-serve-u-e\tfalse\t<no value>\t<no value>\t<no value>"));
             start()
         };
         assert!(held.contains("`docker rm -f morloc-serve-u-e`"), "{held}");
         let _engine = crate::container::test_engine::use_program(crate::container::test_engine::UNANSWERING);
         assert!(start().contains("cannot tell whether a container named morloc-serve-u-e exists"));
+    }
+
+    /// SERVE-3: a serve container is named for its scope, or for the uid
+    /// of a local one, so no two scopes, uids or environments share a name.
+    #[test]
+    fn a_serve_container_is_named_for_its_scope_and_uid() {
+        assert_eq!(container_name_for(Scope::System, "e", 0), "morloc-serve-system-e");
+        assert_eq!(container_name_for(Scope::Local, "e", 1000), "morloc-serve-u1000-e");
+        let names = [
+            container_name_for(Scope::Local, "b-c", 1),
+            container_name_for(Scope::Local, "c", 1),
+            container_name_for(Scope::Local, "system-e", 0),
+            container_name_for(Scope::System, "e", 0),
+            container_name_for(Scope::Local, "e", 0),
+            container_name_for(Scope::Local, "1-e", 1),
+            container_name_for(Scope::Local, "e", 11),
+        ];
+        for (i, a) in names.iter().enumerate() {
+            assert!(names[i + 1..].iter().all(|b| a != b), "{a} repeats");
+        }
     }
 
     /// A serve's launch mark is mim's: engine flags cannot set it.
@@ -922,11 +810,11 @@ mod tests {
         let d = data.path().to_string_lossy().to_string();
         let flags = vec!["--label".to_string(), "morloc.serve.launch=X".to_string()];
         let err = serve_run_config(
-            ContainerEngine::Docker, "img", &d, "n", "L", &[(8080, 8080)], None, None, &flags, &None, &[], &[],
+            ContainerEngine::Docker, "img", &d, "n", &serve_labels(Scope::Local, "e", 1000, "L"), &[(8080, 8080)], None, None, &flags, &None, &[], &[],
             &["morloc-nexus".to_string()], None, "", None,
         )
         .unwrap_err();
-        assert!(err.to_string().contains("is mim's own"), "{err}");
+        assert!(err.to_string().contains("are mim's own"), "{err}");
     }
 
     /// SERVE-6: the container a serve launches, and the Apptainer instance.
@@ -941,7 +829,7 @@ mod tests {
         let mut out = String::new();
         for engine in [ContainerEngine::Podman, ContainerEngine::Docker] {
             let cfg = serve_run_config(
-                engine, "img:1", &d, "morloc-serve-u-e", "L", &[(8080, 8080)], Some("127.0.0.1"), None, &flags,
+                engine, "img:1", &d, "morloc-serve-u-e", &serve_labels(Scope::Local, "e", 1000, "L"), &[(8080, 8080)], Some("127.0.0.1"), None, &flags,
                 &Some("2g".to_string()), &user, &secret, &command, None, ":z", Some(Arch::X86_64),
             )
             .unwrap();
@@ -950,7 +838,7 @@ mod tests {
         let mounted_home = format!("{d}/mounted-home");
         std::fs::create_dir_all(&mounted_home).unwrap();
         let cfg = serve_run_config(
-            ContainerEngine::Podman, "img:1", &d, "morloc-serve-u-e", "L", &[(8080, 8080)], None, Some("host"), &[], &None, &[], &[], &command,
+            ContainerEngine::Podman, "img:1", &d, "morloc-serve-u-e", &serve_labels(Scope::Local, "e", 1000, "L"), &[(8080, 8080)], None, Some("host"), &[], &None, &[], &[], &command,
             Some(&mounted_home), "", None,
         )
         .unwrap();
@@ -986,7 +874,7 @@ mod tests {
         let secret = vec![(crate::envvars::MCP_TOKEN.to_string(), "tok-123".to_string())];
         let cmd = vec!["morloc-nexus".to_string()];
         let cfg = serve_run_config(
-            ContainerEngine::Podman, "img", &data_dir, "n", "L", &[(8080, 8080)], None, None, &[], &None, &[], &secret, &cmd,
+            ContainerEngine::Podman, "img", &data_dir, "n", &serve_labels(Scope::Local, "e", 1000, "L"), &[(8080, 8080)], None, None, &[], &None, &[], &secret, &cmd,
             None, "", None,
         )
         .unwrap();
@@ -1001,7 +889,7 @@ mod tests {
         let data_dir = tmp.path().to_string_lossy().to_string();
         let cmd = vec!["morloc-nexus".to_string(), "router".to_string()];
         let cfg = serve_run_config(
-            ContainerEngine::Podman, "img", &data_dir, "morloc-serve-dev", "L", &[(8080, 8080)], None, None, &[], &None, &[],
+            ContainerEngine::Podman, "img", &data_dir, "morloc-serve-dev", &serve_labels(Scope::Local, "e", 1000, "L"), &[(8080, 8080)], None, None, &[], &None, &[],
             &[], &cmd, None, ":z", None,
         )
         .unwrap();
@@ -1065,22 +953,6 @@ mod tests {
         // The image's entrypoint is the activation wrapper every process goes
         // through; bypassing it validates a container nothing else runs in.
         assert!(!cfg.extra_flags.iter().any(|f| f == "--entrypoint"), "{:?}", cfg.extra_flags);
-    }
-
-    // A previous whole-output `.trim()` stripped the trailing tab from the last
-    // `ps` line, so the last host-network container (empty Ports) split into two
-    // fields and was dropped by a `parts.len() >= 3` guard. Both containers here
-    // have empty Ports; both must survive regardless of position.
-    #[test]
-    fn empty_ports_container_not_dropped_by_trailing_tab() {
-        // Exactly what `podman ps --format '{{.Names}}\t{{.Status}}\t{{.Ports}}'`
-        // emits for two host-network serve containers (trailing tab per line).
-        let raw = "morloc-serve-z-dev\tUp 36 hours\t\nmorloc-serve-z-latest\tUp 22 minutes\t\n";
-        let got = parse_ps_serve_lines(raw);
-        let names: Vec<&str> = got.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["morloc-serve-z-dev", "morloc-serve-z-latest"]);
-        assert_eq!(got[1].status, "Up 22 minutes");
-        assert_eq!(got[1].ports, "-"); // empty Ports rendered as "-"
     }
 
 }

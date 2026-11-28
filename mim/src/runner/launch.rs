@@ -68,9 +68,10 @@ pub(crate) enum Purpose<'a> {
 /// The parts of a serve launch no other purpose has.
 pub(crate) struct Serve<'a> {
     pub name: &'a str,
-    /// This launch's own mark, so that what it leaves behind is told from a
-    /// container someone else gave the same name.
-    pub launch: &'a str,
+    /// SERVE-3: the serve labels: the launch's own mark, so that what it
+    /// leaves behind is told from a container someone else gave the same
+    /// name, and the scope, environment and uid it serves.
+    pub labels: &'a [(String, String)],
     pub ports: &'a [(u16, u16)],
     pub publish_host: Option<&'a str>,
     pub network: Option<&'a str>,
@@ -79,6 +80,9 @@ pub(crate) struct Serve<'a> {
     pub user_env: &'a [(String, String)],
     pub flags: &'a [String],
 }
+
+/// What every serve label's name begins with.
+const SERVE_LABELS: &str = "morloc.serve.";
 
 /// RUN-1: whether the caller's directory, mounted under SELinux relabelling
 /// `suffix`, is mounted with labelling disabled. The home directory is unsafe
@@ -199,10 +203,9 @@ fn profile<'a>(target: &Target, purpose: Purpose<'a>) -> Result<Profile<'a>> {
             serve: None,
         },
         Purpose::Serve(serve) => {
-            if serve.flags.iter().any(|f| f.contains(crate::container::LAUNCH_LABEL)) {
+            if serve.flags.iter().any(|f| f.contains(SERVE_LABELS)) {
                 return Err(crate::error::ManagerError::EnvError(format!(
-                    "the label {} is mim's own; a serve's engine flags cannot set it",
-                    crate::container::LAUNCH_LABEL
+                    "labels {SERVE_LABELS}* are mim's own; a serve's engine flags cannot set them"
                 )));
             }
             let mut env = paths::oci_base_env(mh);
@@ -215,11 +218,12 @@ fn profile<'a>(target: &Target, purpose: Purpose<'a>) -> Result<Profile<'a>> {
                 env,
                 work_dir: None,
                 command: Some(serve.command.to_vec()),
-                flags: [
-                    vec!["--label".to_string(), format!("{}={}", crate::container::LAUNCH_LABEL, serve.launch)],
-                    serve.flags.to_vec(),
-                ]
-                .concat(),
+                flags: serve
+                    .labels
+                    .iter()
+                    .flat_map(|(k, v)| ["--label".to_string(), format!("{k}={v}")])
+                    .chain(serve.flags.iter().cloned())
+                    .collect(),
                 interactive: false,
                 label_disable: false,
                 make_home: true,

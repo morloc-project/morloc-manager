@@ -616,7 +616,7 @@ mod tests {
         };
         cfg::write_serve_runtime(Scope::Local, "e", &rt).unwrap();
         {
-            let _answer = crate::container::test_engine::answer_inspect(Ok("id\ttrue\tL"));
+            let _answer = crate::container::test_engine::answer_inspect(Ok("id\t/morloc-serve-u-e\ttrue\tL\te\tlocal"));
             let err = refuse_rebuild_while_serving(Scope::Local, "e").unwrap_err();
             assert!(err.to_string().contains("while it is being served"), "{err}");
         }

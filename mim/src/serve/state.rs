@@ -49,55 +49,23 @@ pub(crate) fn sole_recorded_serve() -> Result<(Scope, String)> {
     }
 }
 
-/// Every server running on this host that mim knows of: the containers each
-/// installed engine reports, with what their serve records say they serve,
-/// and the serves found only through their records (native ones, and
-/// container ones started by someone else, such as root).
-pub(crate) fn running_servers(verbose: bool) -> Vec<serve::ServeContainerInfo> {
-    let mut all_containers: Vec<serve::ServeContainerInfo> = Vec::new();
-    for engine in ContainerEngine::ALL {
-        if container::engine_installed(engine) {
-            if let Ok(containers) = serve::query_serve_containers(engine, verbose) {
-                all_containers.extend(containers);
-            }
-        }
-    }
-    for c in all_containers.iter_mut() {
-        fill_from_record(c);
-    }
-    for found in recorded_running_serves() {
-        if !all_containers.iter().any(|c| c.name == found.name) {
-            all_containers.push(found);
-        }
-    }
-    all_containers
-}
-
-/// Fill in a running container's mode, modules and URL from its environment's
-/// serve record, which is authoritative for them even under host networking,
-/// where the engine shows no port. The environment's name comes from the
-/// container's, which is not a path until it is a valid environment name.
-fn fill_from_record(c: &mut serve::ServeContainerInfo) {
-    let rt = cfg::find_env_scope(&c.env).ok().and_then(|scope| cfg::read_serve_runtime(scope, &c.env).ok().flatten());
-    if let Some(rt) = rt {
-        c.mode = rt.mode();
-        c.modules = rt.modules_summary();
-        c.url = if rt.token_required { format!("{} (token)", rt.url()) } else { rt.url() };
-    }
-}
-
-/// Serves currently running according to each environment's serve record: every
-/// live native one, and every live container one, including those a name-prefix
-/// query of the engine misses because someone else started them. A record
-/// that cannot be read, or whose server cannot be probed, is listed unknown.
-pub(crate) fn recorded_running_serves() -> Vec<serve::ServeContainerInfo> {
+/// SERVE-7: every server mim knows of: each environment's recorded one,
+/// running, exited or unknown, then each container an engine holds with a
+/// serve label that no record claims. Nothing is read from a container's
+/// name.
+pub(crate) fn running_servers() -> Vec<serve::ServeContainerInfo> {
     let mut out = Vec::new();
+    let mut claimed = Vec::new();
+    // An unreadable record is listed once, unknown, and its labelled
+    // container is taken for it.
+    let mut unreadable = Vec::new();
     for scope in [Scope::Local, Scope::System] {
         for env in cfg::list_env_names(scope) {
             let rt = match cfg::read_serve_runtime(scope, &env) {
                 Ok(Some(rt)) => rt,
                 Ok(None) => continue,
                 Err(_) => {
+                    unreadable.push((scope_label(scope), env.clone()));
                     out.push(serve::ServeContainerInfo {
                         name: "-".to_string(),
                         env: env.clone(),
@@ -110,14 +78,25 @@ pub(crate) fn recorded_running_serves() -> Vec<serve::ServeContainerInfo> {
                     continue;
                 }
             };
-            let (name, what) = match &rt.handle {
-                ServeHandle::Native { pid, .. } => (format!("native:{env}"), format!("native, pid {pid}")),
-                ServeHandle::Container { name, store, .. } => (name.clone(), store.engine.name().to_string()),
-            };
-            let status = match serve_handle_probe(&rt.handle) {
-                container::Probe::Present => format!("running ({what})"),
-                container::Probe::Unknown(_) => format!("unknown ({what})"),
-                container::Probe::Absent => continue,
+            let (name, status) = match &rt.handle {
+                ServeHandle::Native { pid, .. } => {
+                    let state = match serve_handle_probe(&rt.handle) {
+                        container::Probe::Present => "running",
+                        container::Probe::Unknown(_) => "unknown",
+                        container::Probe::Absent => continue,
+                    };
+                    (format!("native:{env}"), format!("{state} (native, pid {pid})"))
+                }
+                ServeHandle::Container { name, launch, store } => {
+                    claimed.push(launch.clone());
+                    let state = match served(store, name, launch) {
+                        Served::Running { .. } => "running",
+                        Served::Exited { .. } => "exited",
+                        Served::Unknown(_) => "unknown",
+                        Served::Gone => continue,
+                    };
+                    (name.clone(), format!("{state} ({})", store.engine.name()))
+                }
             };
             out.push(serve::ServeContainerInfo {
                 name,
@@ -126,15 +105,40 @@ pub(crate) fn recorded_running_serves() -> Vec<serve::ServeContainerInfo> {
                 status,
                 mode: rt.mode(),
                 modules: rt.modules_summary(),
-                url: if rt.token_required {
-                    format!("{} (token)", rt.url())
-                } else {
-                    rt.url()
-                },
+                url: if rt.token_required { format!("{} (token)", rt.url()) } else { rt.url() },
+            });
+        }
+    }
+    for engine in [ContainerEngine::Podman, ContainerEngine::Docker] {
+        if !container::engine_installed(engine) {
+            continue;
+        }
+        let Ok(found) = container::labelled_serve_containers(engine) else { continue };
+        for c in found {
+            if claimed.contains(&c.launch) || unreadable.contains(&(c.scope.as_str(), c.env.clone())) {
+                continue;
+            }
+            let state = if c.running { "running" } else { "exited" };
+            out.push(serve::ServeContainerInfo {
+                status: format!("{state} ({}, no record: {})", engine.name(), c.name),
+                name: c.name,
+                env: if c.env.is_empty() { "-".to_string() } else { c.env },
+                ports: "-".to_string(),
+                mode: "-".to_string(),
+                modules: "-".to_string(),
+                url: "-".to_string(),
             });
         }
     }
     out
+}
+
+/// A scope as its serve label spells it.
+pub(crate) fn scope_label(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Local => "local",
+        Scope::System => "system",
+    }
 }
 
 /// Is the serve behind this handle still live? (dispatches on the stored handle,
@@ -329,39 +333,6 @@ pub(crate) fn stop_by_handle(handle: &ServeHandle, verbose: bool) -> Result<()> 
 mod tests {
     use super::*;
 
-    /// A container's name, from an engine listing, is not read as a path: a
-    /// name that is no environment's reads no record.
-    #[test]
-    fn a_container_name_that_is_no_environment_reads_no_record() {
-        let roots = tempfile::tempdir().unwrap();
-        cfg::test_roots::set(roots.path());
-        let rt = ServeRuntime {
-            mcp: Vec::new(),
-            api: Vec::new(),
-            eval: false,
-            host: "127.0.0.1".to_string(),
-            port: 8080,
-            token_required: false,
-            handle: docker_serve(false),
-        };
-        // `<config>/environments/../serve-runtime.json` is the scope's own dir.
-        let outside = cfg::config_dir(Scope::Local).join("serve-runtime.json");
-        std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
-        std::fs::write(&outside, serde_json::to_string(&rt).unwrap()).unwrap();
-        std::fs::create_dir_all(cfg::config_dir(Scope::Local).join("environments")).unwrap();
-        let mut c = serve::ServeContainerInfo {
-            name: "morloc-serve-u-..".to_string(),
-            env: "..".to_string(),
-            ports: String::new(),
-            status: String::new(),
-            mode: "-".to_string(),
-            modules: "-".to_string(),
-            url: "-".to_string(),
-        };
-        fill_from_record(&mut c);
-        assert_eq!(c.url, "-");
-    }
-
     /// A guard before moving or deleting an env refuses when the engine
     /// cannot say whether a server is running.
     #[test]
@@ -409,7 +380,7 @@ mod tests {
         cfg::test_roots::set(roots.path());
         record(Scope::Local, "e", docker_serve(false));
         let _engine = container::test_engine::use_program(container::test_engine::UNANSWERING);
-        let listed = recorded_running_serves();
+        let listed = running_servers();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].status, "unknown (docker)");
     }
@@ -431,7 +402,7 @@ mod tests {
                 assert!(err.to_string().contains("cannot tell whether 'e' is already serving"), "{err}");
             }
             assert!(matches!(env_serve_probe(Scope::Local, "e"), container::Probe::Unknown(_)));
-            assert_eq!(recorded_running_serves()[0].status, "unknown (docker)");
+            assert_eq!(running_servers()[0].status, "unknown (docker)");
             let err = crate::environment::remove_environment(Some(ContainerEngine::Docker), Scope::Local, "e")
                 .unwrap_err();
             assert!(err.to_string().contains("this run reaches docker as uid"), "{err}");
@@ -447,7 +418,7 @@ mod tests {
         cfg::test_roots::set(roots.path());
         record(Scope::Local, "e", docker_serve(false));
         let _engine = container::test_engine::use_program(container::test_engine::UNANSWERING);
-        let _answer = container::test_engine::answer_inspect(Ok("other-id\ttrue\tM"));
+        let _answer = container::test_engine::answer_inspect(Ok("other-id\tmorloc-serve-u-e\ttrue\tM\te\tlocal"));
         assert_eq!(env_serve_probe(Scope::Local, "e"), container::Probe::Absent);
         assert!(clear_for_start(Scope::Local, "e", false, false).is_ok());
         stop_serve(Scope::Local, "e", false, false).unwrap();
@@ -461,9 +432,9 @@ mod tests {
         let roots = tempfile::tempdir().unwrap();
         cfg::test_roots::set(roots.path());
         record(Scope::Local, "e", docker_serve(false));
-        let _answer = container::test_engine::answer_inspect(Ok("id\tfalse\tL"));
+        let _answer = container::test_engine::answer_inspect(Ok("id\tmorloc-serve-u-e\tfalse\tL\te\tlocal"));
         assert_eq!(env_serve_probe(Scope::Local, "e"), container::Probe::Absent);
-        assert!(recorded_running_serves().is_empty());
+        assert_eq!(running_servers()[0].status, "exited (docker)");
         {
             let _engine = container::test_engine::use_program(container::test_engine::UNANSWERING);
             let err = clear_for_start(Scope::Local, "e", false, false).unwrap_err();
@@ -497,7 +468,7 @@ mod tests {
             assert!(err.to_string().contains("is not one this mim can read"), "{err}");
         }
         assert!(matches!(env_serve_probe(Scope::Local, "e"), container::Probe::Unknown(_)));
-        assert_eq!(recorded_running_serves()[0].status, "unknown (unreadable serve record)");
+        assert_eq!(running_servers()[0].status, "unknown (unreadable serve record)");
         let err = crate::environment::remove_environment(Some(ContainerEngine::Docker), Scope::Local, "e").unwrap_err();
         assert!(err.to_string().contains("is not one this mim can read"), "{err}");
         assert!(path.is_file(), "the record is kept");
@@ -514,10 +485,46 @@ mod tests {
         cfg::test_roots::set(roots.path());
         record(Scope::Local, "mine", docker_serve(false));
         record(Scope::Local, "theirs", docker_serve(true));
-        let _answer = container::test_engine::answer_inspect(Ok("id\tfalse\tL"));
+        let _answer = container::test_engine::answer_inspect(Ok("id\tmorloc-serve-u-e\tfalse\tL\te\tlocal"));
         assert_eq!(sole_recorded_serve().unwrap(), (Scope::Local, "mine".to_string()));
         let _gone = container::test_engine::answer_inspect(Err("Error: No such container: x"));
         let err = sole_recorded_serve().unwrap_err().to_string();
         assert!(err.contains("cannot tell whether these environments are serving. Name one with --env:\n  theirs"), "{err}");
+    }
+
+    /// SERVE-7: `status` lists each recorded server once, by its record,
+    /// and a labelled container no record claims by its labels, never by
+    /// its name.
+    #[test]
+    fn status_lists_records_then_unclaimed_labelled_containers() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        record(Scope::Local, "e", docker_serve(false));
+        let _engine = container::test_engine::use_program("/usr/bin/true");
+        let _answer = container::test_engine::answer_inspect(Ok(
+            "id\tmorloc-serve-u-e\ttrue\tL\te\tlocal\nid2\tmorloc-serve-u7-e\tfalse\tM\tf\tlocal\n",
+        ));
+        // The fake engine answers as both engines; podman's rows repeat docker's.
+        let listed: Vec<(String, String, String)> = running_servers()
+            .into_iter()
+            .filter(|c| !c.status.contains("podman"))
+            .map(|c| (c.name, c.env, c.status))
+            .collect();
+        let row = |n: &str, e: &str, s: &str| (n.to_string(), e.to_string(), s.to_string());
+        assert_eq!(
+            listed,
+            [
+                row("morloc-serve-u-e", "e", "running (docker)"),
+                row("morloc-serve-u7-e", "f", "exited (docker, no record: morloc-serve-u7-e)"),
+            ]
+        );
+        record(Scope::Local, "f", docker_serve(false));
+        std::fs::write(cfg::env_serve_runtime_path(Scope::Local, "f"), "{}").unwrap();
+        let f: Vec<String> = running_servers()
+            .into_iter()
+            .filter(|c| c.env == "f" && !c.status.contains("podman"))
+            .map(|c| c.status)
+            .collect();
+        assert_eq!(f, ["unknown (unreadable serve record)"]);
     }
 }

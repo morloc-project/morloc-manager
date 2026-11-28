@@ -333,7 +333,7 @@ const OUTPUT_SITES: &[(&str, usize)] = &[
     ("runner/native.rs", 8),
     ("runtime_source.rs", 1),
     ("serve/eval.rs", 1),
-    ("serve/mod.rs", 24),
+    ("serve/mod.rs", 22),
     ("serve/state.rs", 3),
 ];
 

@@ -2893,7 +2893,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             }
         },
         Cmd::Status => {
-            let servers = serve::state::running_servers(verbose);
+            let servers = serve::state::running_servers();
             print!("{}", if json { render::status_json(&servers) } else { render::status_text(&servers, sudo_hint()) });
             Ok(())
         }

@@ -190,7 +190,7 @@ pub(crate) fn status_text(servers: &[crate::serve::ServeContainerInfo], sudo_hin
     if servers.is_empty() {
         return format!("No servers running{sudo_hint}.\n");
     }
-    let mut out = String::from("Running servers:\n");
+    let mut out = String::from("Servers:\n");
     out.push_str(&format!("  {:<16} {:<12} {:<20} {:<32} STATUS\n", "ENV", "MODE", "MODULES", "URL"));
     for c in servers {
         out.push_str(&format!("  {:<16} {:<12} {:<20} {:<32} {}\n", c.env, c.mode, c.modules, c.url, c.status));

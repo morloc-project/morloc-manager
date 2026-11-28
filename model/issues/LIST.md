@@ -374,21 +374,6 @@ refuses the language: which languages install by script is known only from
 the runtime's lang-support table. With `--no-init` the refusal never runs.
 Read.
 
-### F140 A serve container is named after its caller, not its record
-SERVE-3, SERVE-7. Records now hold the store, but containers are still
-named `morloc-serve-{user}-{env}`, the caller even under sudo, and listed
-by name pattern; `status` reads the record by env name, local first, and
-dedups by name. Ruled: `morloc-serve-system-<env>` /
-`morloc-serve-u<uid>-<env>`, scope/env/uid labels, listing from records and
-labels. Read.
-
-### F147 A serve container's name does not determine its user and env
-SERVE-3, SERVE-7, F140. `morloc-serve-{user}-{env}` with `-` allowed in both: user
-`a` + env `b-c` and user `a-b` + env `c` are both `morloc-serve-a-b-c`, and
-`--filter name=` matches substrings, so `query_serve_containers`, the
-apptainer instance list and `env_name_from_container` can take one
-user's serve for another's. Read.
-
 ### F150 A docker context is one store per name
 SERVE-3. The recorded endpoint names a context, not where it points:
 `docker context update` of the same name to another daemon reads as the
@@ -402,9 +387,9 @@ name runs that no record names, `rm` removes the environment's data and
 volume under it; only an in-use image refusal may stop it. Read.
 
 ### F152 An apptainer serve is known by its instance name alone
-SERVE-3, F147. Apptainer instances carry no label, so `served` takes any
-instance of the recorded name for the serve; with F147's name collisions
-`stop` or `start --force` can stop another env's instance of the same uid.
+SERVE-3. Apptainer instances carry no label, so `served` takes any
+instance of the recorded name for the serve, though another may have taken
+the name since: `stop` or `start --force` then stops that instance.
 Read.
 
 ### F153 A port conflict at `start` is never explained

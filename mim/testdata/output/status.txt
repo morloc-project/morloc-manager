@@ -1,5 +1,5 @@
 == servers: text
-Running servers:
+Servers:
   ENV              MODE         MODULES              URL                              STATUS
   e                mcp+api      dna, rna             http://127.0.0.1:8080 (token)    running (podman)
   n                mcp+api      dna, rna             http://127.0.0.1:8080 (token)    unknown (native, pid 7)

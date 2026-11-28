@@ -477,55 +477,101 @@ fn podman_endpoint(
     }
 }
 
-/// The label a serve container carries its launch's mark in.
+/// The labels a serve container carries (SERVE-3): its launch's mark, and
+/// the scope, environment and uid it was started for.
 pub const LAUNCH_LABEL: &str = "morloc.serve.launch";
+pub const SCOPE_LABEL: &str = "morloc.serve.scope";
+pub const ENV_LABEL: &str = "morloc.serve.env";
+pub const UID_LABEL: &str = "morloc.serve.uid";
 
 /// What an OCI engine says of a container.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Inspected {
     pub id: String,
+    pub name: String,
     pub running: bool,
-    /// The launch mark it carries, if any.
+    /// The serve labels it carries, empty where it has none.
     pub launch: String,
+    pub env: String,
+    pub scope: String,
+}
+
+fn inspect_format() -> String {
+    let label = |l: &str| format!("{{{{index .Config.Labels \"{l}\"}}}}");
+    format!(
+        "{{{{.Id}}}}\t{{{{.Name}}}}\t{{{{.State.Running}}}}\t{}\t{}\t{}",
+        label(LAUNCH_LABEL),
+        label(ENV_LABEL),
+        label(SCOPE_LABEL)
+    )
+}
+
+/// One container from a line of `inspect_format` output.
+fn parse_inspected(line: &str) -> Option<Inspected> {
+    let f: Vec<&str> = line.trim_end_matches(['\r', '\n']).split('\t').collect();
+    let label = |i: usize| f.get(i).copied().filter(|v| *v != "<no value>").unwrap_or("").to_string();
+    match f.as_slice() {
+        [id, name, running, ..] if !id.is_empty() => Some(Inspected {
+            id: id.to_string(),
+            name: name.trim_start_matches('/').to_string(),
+            running: *running == "true",
+            launch: label(3),
+            env: label(4),
+            scope: label(5),
+        }),
+        _ => None,
+    }
+}
+
+/// Run an engine query, or under test take the thread's answer.
+fn engine_answer(engine: ContainerEngine, args: &[&str]) -> Result<String, String> {
+    #[cfg(test)]
+    if let Some(answer) = test_engine::inspect_answer() {
+        return answer;
+    }
+    match Command::new(engine_executable(engine)).args(args).current_dir("/tmp").stdin(Stdio::null()).output() {
+        Err(e) => Err(format!("cannot run {}: {e}", engine.name())),
+        Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).to_string()),
+        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).to_string()),
+    }
 }
 
 /// Ask an OCI engine about container `name`: `None` when it has none. Err
 /// when it cannot say, including when the engine program cannot be run.
 pub fn inspect_container(engine: ContainerEngine, name: &str) -> Result<Option<Inspected>, String> {
-    let format = format!("{{{{.Id}}}}\t{{{{.State.Running}}}}\t{{{{index .Config.Labels \"{LAUNCH_LABEL}\"}}}}");
-    #[cfg(test)]
-    let answer = test_engine::inspect_answer();
-    #[cfg(not(test))]
-    let answer: Option<Result<String, String>> = None;
-    let answer = match answer {
-        Some(a) => a,
-        None => match Command::new(engine_executable(engine))
-            .args(["container", "inspect", "--format", &format, name])
-            .stdin(Stdio::null())
-            .output()
-        {
-            Err(e) => return Err(format!("cannot run {}: {e}", engine.name())),
-            Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).to_string()),
-            Ok(o) => Err(String::from_utf8_lossy(&o.stderr).to_string()),
+    match engine_answer(engine, &["container", "inspect", "--format", &inspect_format(), name]) {
+        Ok(out) => match out.lines().next().and_then(parse_inspected) {
+            Some(c) => Ok(Some(c)),
+            None => Err(format!("{} said nothing readable of {name}", engine.name())),
         },
-    };
-    match answer {
-        Ok(out) => {
-            let mut fields = out.trim().splitn(3, '\t');
-            match (fields.next(), fields.next(), fields.next()) {
-                (Some(id), Some(running), launch) if !id.is_empty() => Ok(Some(Inspected {
-                    id: id.to_string(),
-                    running: running == "true",
-                    launch: launch.unwrap_or("").to_string(),
-                })),
-                _ => Err(format!("{} said nothing readable of {name}", engine.name())),
-            }
-        }
         // A connection error can say "no such host" or "not known"; only
         // this answers for the container.
         Err(err) if err.to_lowercase().contains("no such container") => Ok(None),
         Err(err) => Err(err.trim().to_string()),
     }
+}
+
+/// Every container of an OCI engine that carries a serve label, running or
+/// not. Under test, the thread's answer is the inspect output itself.
+pub fn labelled_serve_containers(engine: ContainerEngine) -> Result<Vec<Inspected>, String> {
+    #[cfg(test)]
+    if let Some(answer) = test_engine::inspect_answer() {
+        return answer.map(|out| out.lines().filter_map(parse_inspected).collect());
+    }
+    let filter = format!("label={LAUNCH_LABEL}");
+    let ids = engine_answer(engine, &["ps", "-a", "-q", "--no-trunc", "--filter", &filter])?;
+    let ids: Vec<&str> = ids.split_whitespace().collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    // One at a time, so a container removed since the listing drops out alone.
+    let mut found = Vec::new();
+    for id in ids {
+        if let Some(c) = inspect_container(engine, id)? {
+            found.push(c);
+        }
+    }
+    Ok(found)
 }
 
 /// What an engine said about whether an object exists. `Unknown` means the
@@ -1773,9 +1819,18 @@ mod tests {
             let _answer = test_engine::answer_inspect(answer);
             inspect_container(ContainerEngine::Docker, "c")
         };
-        let found = inspect(Ok("abc\ttrue\tL\n")).unwrap().unwrap();
-        assert_eq!(found, Inspected { id: "abc".to_string(), running: true, launch: "L".to_string() });
-        assert!(!inspect(Ok("abc\tfalse\t<no value>")).unwrap().unwrap().running);
+        let found = inspect(Ok("abc\t/c\ttrue\tL\te\tlocal\n")).unwrap().unwrap();
+        let expected = Inspected {
+            id: "abc".to_string(),
+            name: "c".to_string(),
+            running: true,
+            launch: "L".to_string(),
+            env: "e".to_string(),
+            scope: "local".to_string(),
+        };
+        assert_eq!(found, expected);
+        let bare = inspect(Ok("abc\tc\tfalse\t<no value>\t<no value>\t<no value>")).unwrap().unwrap();
+        assert!(!bare.running && bare.launch.is_empty() && bare.env.is_empty());
         assert_eq!(inspect(Err("Error: No such container: c")).unwrap(), None);
         assert!(inspect(Err("permission denied")).is_err());
         assert!(inspect(Err("dial tcp: lookup h: no such host")).is_err());

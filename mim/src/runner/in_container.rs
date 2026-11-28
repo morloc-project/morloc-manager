@@ -166,13 +166,14 @@ pub(crate) fn container_serve(
     let engine = ec.engine()?;
     let image = ec.active_image().to_string();
     let data_dir = cfg::env_data_dir(env.scope, env_name);
-    let container_name = serve::serve_container_name(env_name);
+    let container_name = serve::serve_container_name(env.scope, env_name);
     // SERVE-3: a serve is recorded with the store it lives in, so one whose
     // store cannot be told is not started.
     let store = crate::container::current_store(engine).map_err(|why| {
         ManagerError::EnvError(format!("cannot tell which {} store this run reaches: {why}.", engine.name()))
     })?;
     let launch = serve::launch_mark();
+    let labels = serve::serve_labels(env.scope, env_name, store.uid, &launch);
     if ec.dockerfile.is_some() && ec.built_image.is_none() {
         eprintln!("Warning: Dockerfile is configured but image has not been built. Using base image.");
         eprintln!("  Run 'mim update --env {env_name}' to build the Dockerfile layer.");
@@ -201,7 +202,7 @@ pub(crate) fn container_serve(
 
     let platform = ec.oci_arch()?;
     serve::serve_environment(
-        engine, req.verbose, &image, &data_dir.to_string_lossy(), &container_name, &launch,
+        engine, req.verbose, &image, &data_dir.to_string_lossy(), &container_name, &labels,
         &[(req.host_port, req.container_port)], plan.publish_host.as_deref(), plan.network.as_deref(),
         &extra_flags, &Some(ec.shm_size.clone()), &user_env, &secret_env, &plan.command,
         ec.mount_home.as_deref(), platform,
