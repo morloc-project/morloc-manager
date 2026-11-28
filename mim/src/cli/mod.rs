@@ -1138,10 +1138,14 @@ pub(crate) fn main() -> ExitCode {
     match dispatch(cli.verbose, cli.json, cmd) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            if cli.json {
-                println!("{}", serde_json::json!({"error": format!("{err}")}));
-            } else {
-                eprintln!("{err}");
+            // A failed doctor has already printed its report, which says what
+            // failed; the failure is only the exit status.
+            if err != ManagerError::DoctorFailed {
+                if cli.json {
+                    println!("{}", serde_json::json!({"error": format!("{err}")}));
+                } else {
+                    eprintln!("{err}");
+                }
             }
             if let ManagerError::EngineError { code, .. } = &err {
                 ExitCode::from(*code as u8)

@@ -45,8 +45,8 @@ pub enum ManagerError {
     #[error("SELinux error: {0}")]
     SELinuxError(String),
 
-    #[error("Doctor found {0} error(s)")]
-    DoctorFailed(u32),
+    #[error("Doctor found problems")]
+    DoctorFailed,
 }
 
 pub type Result<T> = std::result::Result<T, ManagerError>;

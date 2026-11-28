@@ -212,10 +212,10 @@ pub fn doctor(
     }
 
     if fail_count > 0 {
-        return Err(crate::error::ManagerError::DoctorFailed(fail_count));
+        return Err(crate::error::ManagerError::DoctorFailed);
     }
     if strict && warn_count > 0 {
-        return Err(crate::error::ManagerError::DoctorFailed(warn_count));
+        return Err(crate::error::ManagerError::DoctorFailed);
     }
     Ok(())
 }
@@ -326,10 +326,10 @@ pub fn native_doctor(
     }
 
     if fail_count > 0 {
-        return Err(crate::error::ManagerError::DoctorFailed(fail_count));
+        return Err(crate::error::ManagerError::DoctorFailed);
     }
     if strict && warn_count > 0 {
-        return Err(crate::error::ManagerError::DoctorFailed(warn_count));
+        return Err(crate::error::ManagerError::DoctorFailed);
     }
     Ok(())
 }

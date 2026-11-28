@@ -61,6 +61,12 @@ envspec reaches this path.
 - `demos` never matches a `-local` env version, so it always falls back to
   the latest release.
 
+### F136 A native launch inherits the caller's `MORLOC_STATE`
+Native launches set `MORLOC_HOME` but leave `MORLOC_STATE` alone. Run from
+inside a container env (whose image bakes `MORLOC_STATE=/opt/morloc-state`),
+a native env's builds and Rust cache go to the outer env's state. Does
+DEP-13 intend that inheritance? Read.
+
 ## Needs design (model first)
 
 ### F3 Configuration-only changes are not serialized
@@ -304,11 +310,6 @@ For a compiler without `bindings_check` (IFC-10), `abi::shim_defects`
 cpython-313t binding passes against a regular 3.13. Compilers with the
 check are judged by the compiler.
 
-### F121 `doctor --json` prints two JSON documents on failure
-`doctor.rs` prints the report, then returns `DoctorFailed`, and `main`
-prints `{"error":...}` too. Under `--strict` the warning count is reported
-as "error(s)". Read.
-
 ### F122 `modify` checks root for `--system` defaults after renaming
 `modify --env-name y --set-default --system` as non-root renames the env
 (and writes certs), then fails `check_system_write_access`. Read.
@@ -346,4 +347,24 @@ definitions; `clean` and `env` are missing from it. Read
 ### F132 `view eval --off --allow x` drops `--allow` silently
 The two flags do not conflict in clap, and `--off` wins. Read
 (testdata/parse.txt).
+
+### F133 `install` of a path outside the cwd fails in a container env
+`mim install /abs/path` or `../x` passes the host path to `morloc envspec`
+and `morloc make` inside the container, where only the cwd is mounted (at
+/work). Read (cli/mod.rs install arm).
+
+### F134 A failed `run --slurm-bridge` leaves its socket behind
+`run_with_config` calls `process::exit` with the child's code, which skips
+the bridge handle's drop. Read.
+
+### F135 An Apptainer serve is not immutable
+`serve_apptainer_instance` sets no `MORLOC_IMMUTABLE`, no home mount, no
+read-only root and no shm size, so a build in a served env may provision
+into the live runtime. SERVE-6; part of F8. Read.
+
+### F137 `doctor` on a system env can create the system data root
+`config::dir_writable` creates a missing directory to probe it, and
+native doctor calls it on `data_dir(Scope::System)`, so a doctor run with
+write access creates `/usr/local/share/morloc`. A check must change
+nothing. Read.
 

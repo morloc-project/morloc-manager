@@ -11,7 +11,13 @@ use std::process::Command;
 /// fresh tempdir and whose PATH is an empty directory, so nothing on the host
 /// leaks in or is touched, and no container engine can be found.
 fn run(args: &[&str]) -> (i32, String, String) {
+    run_with(args, |_| {})
+}
+
+/// `run`, after `setup` has populated the fresh home.
+fn run_with(args: &[&str], setup: impl FnOnce(&std::path::Path)) -> (i32, String, String) {
     let home = tempfile::tempdir().unwrap();
+    setup(home.path());
     let out = Command::new(env!("CARGO_BIN_EXE_mim"))
         .args(args)
         .env_clear()
@@ -67,4 +73,27 @@ fn sync_outside_an_environment_fails_quietly_on_stdout() {
     assert_ne!(code, 0);
     assert_eq!(stdout, "");
     assert!(!stderr.is_empty());
+}
+
+/// A native environment named `n` that was never built.
+fn unbuilt_native_env(home: &std::path::Path) {
+    let dir = home.join("config/morloc/environments/n");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("env.yaml"), "name: n\nengine: native\nbase_image: none\n").unwrap();
+    std::fs::create_dir_all(home.join("data/morloc/environments/n")).unwrap();
+}
+
+/// A failed check is reported once: the report is the output and the
+/// failure is the exit status, so `--json` prints one document.
+#[test]
+fn a_failing_doctor_prints_its_report_and_nothing_more() {
+    let (code, stdout, _) = run_with(&["--json", "doctor", "--env", "n"], unbuilt_native_env);
+    assert_eq!(code, 1, "{stdout}");
+    let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}: {stdout}"));
+    assert!(doc["summary"]["errors"].as_u64().is_some_and(|n| n > 0), "{stdout}");
+
+    let (code, stdout, stderr) = run_with(&["doctor", "--env", "n"], unbuilt_native_env);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("errors"), "{stdout}");
+    assert_eq!(stderr, "", "the summary line already says how many checks failed");
 }
