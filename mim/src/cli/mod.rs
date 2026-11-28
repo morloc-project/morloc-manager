@@ -62,7 +62,7 @@ use crate::serve::eval::eval_against_serve;
 use crate::serve::leader::sudo_hint;
 use crate::serve::plan::{
     ServeOutcome, ServeRequest, find_free_host_port, refuse_serve_auth_vars, resolve_mcp_token,
-    resolve_serve_spec, validate_allow_module,
+    resolve_serve_spec,
 };
 use crate::serve::state::{
     env_serve_probe, require_not_serving, sole_recorded_serve, stop_by_handle, stop_serve,
@@ -2805,19 +2805,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             ViewAction::Add { module, protocols, env } => {
                 let (env_name, scope, ec) = resolve_env_or_default(env)?;
                 require_env_writable(scope, &env_name, "`mim view add`")?;
-                // A view shows an INSTALLED program; catch typos early.
-                let launcher =
-                    cfg::env_program_launcher(&ec, cfg::env_data_dir(scope, &env_name), &module);
-                if !launcher.exists() {
-                    return Err(ManagerError::EnvError(format!(
-                        "Module '{module}' is not installed in environment '{env_name}' \
-                         (no launcher at {}).\n  Install it first: mim install <src>.loc",
-                        launcher.display()
-                    )));
-                }
-                let mut views = cfg::read_views(scope, &env_name)?;
-                views.add(&module, &protocols);
-                cfg::write_views(scope, &env_name, &views)?;
+                serve::views::add(scope, &env_name, &ec, &module, &protocols)?;
                 let protos: Vec<&str> = protocols.iter().map(|p| p.as_str()).collect();
                 eprintln!(
                     "'{module}' is now in the {} view of '{env_name}'. Run 'mim start' to serve \
@@ -2829,9 +2817,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             ViewAction::Rm { module, env } => {
                 let (env_name, scope, _ec) = resolve_env_or_default(env)?;
                 require_env_writable(scope, &env_name, "`mim view rm`")?;
-                let mut views = cfg::read_views(scope, &env_name)?;
-                if views.remove(&module) {
-                    cfg::write_views(scope, &env_name, &views)?;
+                if serve::views::remove(scope, &env_name, &module)? {
                     eprintln!("Removed '{module}' from the views of '{env_name}'. \
                                Run 'mim start' to apply (--force if it is already serving).");
                 } else {
@@ -2848,24 +2834,17 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             ViewAction::Eval { allow, off, env } => {
                 let (env_name, scope, _ec) = resolve_env_or_default(env)?;
                 require_env_writable(scope, &env_name, "`mim view eval`")?;
-                let mut views = cfg::read_views(scope, &env_name)?;
+                serve::views::set_eval(scope, &env_name, (!off).then_some(allow.as_slice()))?;
                 if off {
-                    views.eval = None;
                     eprintln!("Disabled eval in '{env_name}'.");
                 } else if allow.is_empty() {
-                    views.eval = Some(EvalCapability { allow: Vec::new() });
                     eprintln!(
                         "Enabled eval in '{env_name}' with an EMPTY allow-list \
                          (eval can import nothing; add modules with --allow)."
                     );
                 } else {
-                    for m in &allow {
-                        validate_allow_module(m)?;
-                    }
-                    views.eval = Some(EvalCapability { allow: allow.clone() });
                     eprintln!("Enabled eval in '{env_name}', allow-list: {}.", allow.join(", "));
                 }
-                cfg::write_views(scope, &env_name, &views)?;
                 Ok(())
             }
         },

@@ -4,6 +4,7 @@ pub mod leader;
 pub mod eval;
 pub mod plan;
 pub mod state;
+pub mod views;
 
 use std::fs;
 use std::path::Path;
