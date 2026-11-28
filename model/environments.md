@@ -53,7 +53,7 @@ only the defaults that named it.
 
 ### ENV-6 A change that does not finish is marked
 Intent: ruled 2026-11-28
-Code: conforms 2026-11-28
+Code: deviates F162, F163, F164, F165
 Tests: an_unfinished_change_is_marked_until_one_finishes, a_modify_marks_the_environment_only_once_it_has_changed_it, a_failed_rollback_is_reported_with_its_repair
 
 A change that fails or is interrupted leaves the environment as it was, or
@@ -64,7 +64,7 @@ the mark. Rebuilt images and caches may remain either way.
 
 ### ENV-7 Removal removes everything mim made for the environment
 Intent: proposed
-Code: deviates F6, F151
+Code: deviates F6, F151, F162
 Tests: removal_stops_a_native_server, removal_deletes_read_only_directories_it_owns
 
 `rm` stops the environment's server, then removes its configuration, data,
