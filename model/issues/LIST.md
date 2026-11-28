@@ -91,7 +91,7 @@ certificates) stay.
 
 ### F24 Configuration read-modify-write is unlocked
 ENV-8. Writes are locked and atomic, reads are not, so default, rename and
-`modify` updates can be lost; `install_flag_file` copies non-atomically.
+`modify` updates can be lost.
 `modify` reads the record once, unlocked, and writes that copy back
 (mount home, shm, the final write, the rollback): an `update` that ran
 meanwhile loses its new `built_image` and `morloc_version`. The default's
@@ -393,20 +393,19 @@ ENV-1. `read_env_config` takes the `name:` an env.yaml holds without
 comparing it with the directory it was found under, so `info` shows one
 name for an environment commands know by another. Read.
 
-### F157 Setting a default copies the system config into the user's
-ENV-8. `set_default_environment`, when the local config cannot be read,
-writes the system config as the user's own, which then hides every later
-change to the system config; `clear_default_environment` overwrites an
-unreadable config with defaults. Read.
-
 ### F158 `modify` writes certificates before its other steps can fail
 ENV-6, F5. `cert::prepare_for_env` runs during validation, before rename,
 dotfiles and the flag file; a later failure leaves new certificate files
 under a record naming the old bundle. The certificate snapshot is restored
 only when the rebuild fails. Read.
 
-### F159 `modify`'s rollback keeps its home and shm changes, and hides failures
+### F159 `modify`'s rollback keeps its home and shm changes
 ENV-6, F5. The record snapshot for rollback is taken after mount-home and
-shm are applied, so a rolled-back modify keeps them; every rollback step
-discards its error, so a failed rollback reports only the first error and
-leaves the env half-changed without saying so. Read.
+shm are applied, so a rolled-back modify keeps them; a failure writing
+the record, inputs or certificates before the rebuild returns without any
+rollback. Read.
+
+### F160 An unreadable user config is passed over in silence
+ENV-8. `active_backend` reads a user config it cannot parse or open as
+setting nothing, so `new` takes the machine-wide engine, or detects one,
+without mentioning the broken file. Read.

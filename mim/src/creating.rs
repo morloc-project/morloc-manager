@@ -357,11 +357,12 @@ fn finalize_new_env(
     cfg::write_env_inputs(scope, &ec.name, &EnvInputs { lang_pins })?;
     cfg::write_env_config(scope, &ec.name, ec)?;
     guard.commit()?;
-    if cfg::read_active_config().is_none() {
-        cfg::write_config(
-            &cfg::config_path(scope),
-            &Config { default_env: None, backend: ec.backend },
-        )?;
+    // The first environment's backend becomes the default.
+    // The environment is made: a config this cannot read is left as it is.
+    if cfg::active_backend().is_none() {
+        if let Ok(cfg) = cfg::read_scope_config(scope) {
+            cfg::write_config(&cfg::config_path(scope), &Config { backend: Some(ec.backend), ..cfg })?;
+        }
     }
     // Tag this env as the default when the user asked (`--set-default` / the
     // interactive prompt), or when no default currently resolves. Use the

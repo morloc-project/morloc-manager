@@ -71,7 +71,7 @@ fails.
 
 ### ENV-8 Commands that change one environment are serialized
 Intent: proposed
-Code: deviates F3, F24, F157
+Code: deviates F3, F24, F160
 
 Two mim commands that change the same environment (its configuration, its
 requirements, its toolchain, its image) never interleave; the second waits.

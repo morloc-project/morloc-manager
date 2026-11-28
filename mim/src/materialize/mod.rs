@@ -152,17 +152,36 @@ pub(crate) fn snapshot_pixi_files(pixi_dir: &std::path::Path) -> Vec<(std::path:
         .collect()
 }
 
-/// Put back what `snapshot_pixi_files` captured, absence included. Best-effort:
-/// this runs on a rollback path, where the original error is the one to report.
-pub(crate) fn restore_pixi_files(snapshot: &[(std::path::PathBuf, Option<Vec<u8>>)]) {
-    for (path, content) in snapshot {
-        let _ = match content {
-            Some(bytes) => std::fs::write(path, bytes),
-            None => std::fs::remove_file(path).or_else(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }
-            }),
-        };
+/// Put back what `snapshot_pixi_files` captured, absence included, each file
+/// whatever became of the others; Err names those not restored.
+pub(crate) fn restore_pixi_files(snapshot: &[(std::path::PathBuf, Option<Vec<u8>>)]) -> std::result::Result<(), String> {
+    let failed: Vec<String> = snapshot
+        .iter()
+        .filter_map(|(path, content)| {
+            let restored = match content {
+                Some(bytes) => std::fs::write(path, bytes),
+                None => std::fs::remove_file(path).or_else(|e| {
+                    if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }
+                }),
+            };
+            restored.err().map(|e| format!("{} ({e})", path.display()))
+        })
+        .collect();
+    if failed.is_empty() { Ok(()) } else { Err(failed.join(", ")) }
+}
+
+/// ENV-6: the error of a change whose rollback left `failed` (what it could
+/// not restore, and why) unrestored: the change's own error, and the repair.
+pub(crate) fn rollback_error(err: ManagerError, env: &str, failed: &[String]) -> ManagerError {
+    if failed.is_empty() {
+        return err;
     }
+    ManagerError::EnvError(format!(
+        "{err}\n  Undoing the change also failed, so '{env}' may be left half-changed; could not \
+         restore: {}.\n  Set back with `mim modify --env {env}` any setting still the new one, then \
+         repair it with `mim update --env {env} --reinit`, or remove it with `mim rm {env}`.",
+        failed.join("; ")
+    ))
 }
 
 /// Delete the `materialized.toml` success marker so the next materialize is
@@ -699,5 +718,22 @@ mod tests {
             let err = update_environment(Scope::Local, "e", &ec, &r, false).unwrap_err();
             assert!(err.to_string().contains("uses a local runtime"), "{err}");
         }
+    }
+
+    /// ENV-6: a rollback that fails says so, and names what it could not
+    /// restore and the repair; one that succeeds reports only the change's
+    /// own error.
+    #[test]
+    fn a_failed_rollback_is_reported_with_its_repair() {
+        let err = || ManagerError::EnvError("the build failed".to_string());
+        assert_eq!(rollback_error(err(), "e", &[]).to_string(), err().to_string());
+        let msg = rollback_error(err(), "e", &["its inputs (denied)".to_string()]).to_string();
+        assert!(msg.contains("the build failed") && msg.contains("its inputs (denied)"), "{msg}");
+        assert!(msg.contains("mim modify --env e") && msg.contains("mim update --env e --reinit"), "{msg}");
+        let dir = tempfile::tempdir().unwrap();
+        let missing_dir = dir.path().join("gone/pixi.toml");
+        let err = restore_pixi_files(&[(missing_dir.clone(), Some(b"x".to_vec()))]).unwrap_err();
+        assert!(err.contains("gone/pixi.toml"), "{err}");
+        assert!(restore_pixi_files(&[(dir.path().join("absent"), None)]).is_ok());
     }
 }

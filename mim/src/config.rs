@@ -304,13 +304,22 @@ fn read_yaml_config<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     })
 }
 
-pub fn read_active_config() -> Option<Config> {
-    let local_path = config_path(Scope::Local);
-    if let Ok(cfg) = read_config::<Config>(&local_path) {
-        return Some(cfg);
+/// The default backend: the user's config's, else the machine-wide one's.
+pub fn active_backend() -> Option<Backend> {
+    [Scope::Local, Scope::System]
+        .into_iter()
+        .find_map(|scope| read_config::<Config>(&config_path(scope)).ok().and_then(|c| c.backend))
+}
+
+/// The config of `scope` alone, to change one of its settings: empty when it
+/// has none, an error when it cannot be read, so that a change never
+/// replaces what it could not read.
+pub fn read_scope_config(scope: Scope) -> Result<Config> {
+    let path = config_path(scope);
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+        _ => read_config(&path),
     }
-    let system_path = config_path(Scope::System);
-    read_config::<Config>(&system_path).ok()
 }
 
 /// Read an environment's config. Prefers env.yaml; falls back to legacy
@@ -406,6 +415,17 @@ fn migrate_env_config(mut ec: EnvironmentConfig) -> Result<EnvironmentConfig> {
 // ======================================================================
 
 pub fn write_config<T: serde::Serialize>(path: &Path, val: &T) -> Result<()> {
+    let json = serde_json::to_vec(val).map_err(|e| ManagerError::ConfigParseError {
+        path: path.display().to_string(),
+        msg: e.to_string(),
+    })?;
+    write_file_atomic(path, &json)
+}
+
+/// Replace `path` with `bytes`, under its lock, by writing a temp file and
+/// renaming it over, so that a reader or an interruption sees the old file
+/// or the new one, never part of either.
+fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().unwrap();
     fs::create_dir_all(dir).map_err(|e| ManagerError::ConfigParseError {
         path: path.display().to_string(),
@@ -415,13 +435,8 @@ pub fn write_config<T: serde::Serialize>(path: &Path, val: &T) -> Result<()> {
 
     let lock_path = format!("{}.lock", path.display());
     with_file_lock(&lock_path, || {
-        // Atomic write: temp file then rename
         let tmp_path = path.with_extension("tmp");
-        let json = serde_json::to_vec(val).map_err(|e| ManagerError::ConfigParseError {
-            path: path.display().to_string(),
-            msg: e.to_string(),
-        })?;
-        fs::write(&tmp_path, &json).map_err(|e| ManagerError::ConfigParseError {
+        fs::write(&tmp_path, bytes).map_err(|e| ManagerError::ConfigParseError {
             path: path.display().to_string(),
             msg: e.to_string(),
         })?;
@@ -436,31 +451,11 @@ pub fn write_config<T: serde::Serialize>(path: &Path, val: &T) -> Result<()> {
 
 /// Atomically write a YAML config file with locking, mirroring `write_config`.
 fn write_yaml_config<T: serde::Serialize>(path: &Path, val: &T) -> Result<()> {
-    let dir = path.parent().unwrap();
-    fs::create_dir_all(dir).map_err(|e| ManagerError::ConfigParseError {
+    let yaml = serde_yaml::to_string(val).map_err(|e| ManagerError::ConfigParseError {
         path: path.display().to_string(),
         msg: e.to_string(),
     })?;
-    best_effort_chmod(dir, 0o755);
-
-    let lock_path = format!("{}.lock", path.display());
-    with_file_lock(&lock_path, || {
-        let tmp_path = path.with_extension("tmp");
-        let yaml = serde_yaml::to_string(val).map_err(|e| ManagerError::ConfigParseError {
-            path: path.display().to_string(),
-            msg: e.to_string(),
-        })?;
-        fs::write(&tmp_path, yaml.as_bytes()).map_err(|e| ManagerError::ConfigParseError {
-            path: path.display().to_string(),
-            msg: e.to_string(),
-        })?;
-        fs::rename(&tmp_path, path).map_err(|e| ManagerError::ConfigParseError {
-            path: path.display().to_string(),
-            msg: e.to_string(),
-        })?;
-        best_effort_chmod(path, 0o644);
-        Ok(())
-    })
+    write_file_atomic(path, yaml.as_bytes())
 }
 
 /// Write an environment config to env.yaml. If a legacy env.json exists from
@@ -663,7 +658,10 @@ pub fn read_flag_config(scope: Scope, name: &str) -> Result<FlagConfig> {
 /// [`read_flag_config`]; unlike it, a missing file is an error, since a path
 /// the user named should exist.
 pub fn read_flag_file(path: &Path) -> Result<FlagConfig> {
-    let mut cfg: FlagConfig = read_yaml_config(path)?;
+    check_flag_config(read_yaml_config(path)?)
+}
+
+fn check_flag_config(mut cfg: FlagConfig) -> Result<FlagConfig> {
     expand_flag_config(&mut cfg);
     for section in [&cfg.build, &cfg.run, &cfg.start] {
         for list in [&section.all, &section.docker, &section.podman, &section.apptainer] {
@@ -694,17 +692,16 @@ pub fn reject_platform_flag(flags: &[String]) -> Result<()> {
 /// place, then copied byte for byte: the user wrote it, comments and all, and
 /// a re-rendering would lose those.
 pub fn install_flag_file(src: &Path, dst: &Path) -> Result<()> {
-    read_flag_file(src)?;
-    let dir = dst.parent().unwrap();
-    fs::create_dir_all(dir).map_err(|e| ManagerError::ConfigParseError {
-        path: dst.display().to_string(),
+    // The bytes checked are the bytes installed.
+    let bytes = fs::read(src).map_err(|e| ManagerError::ConfigParseError {
+        path: src.display().to_string(),
         msg: e.to_string(),
     })?;
-    fs::copy(src, dst).map_err(|e| ManagerError::ConfigParseError {
-        path: dst.display().to_string(),
-        msg: format!("cannot copy {}: {e}", src.display()),
-    })?;
-    Ok(())
+    check_flag_config(serde_yaml::from_slice(&bytes).map_err(|e| ManagerError::ConfigParseError {
+        path: src.display().to_string(),
+        msg: e.to_string(),
+    })?)?;
+    write_file_atomic(dst, &bytes)
 }
 
 /// Remove the environment's flag file. Returns whether there was one.
@@ -1146,12 +1143,12 @@ mod tests {
         let path = dir.path().join("config.json");
         let cfg = Config {
             default_env: Some("ml".to_string()),
-            backend: Backend::Container(ContainerEngine::Docker),
+            backend: Some(Backend::Container(ContainerEngine::Docker)),
         };
         write_config(&path, &cfg).unwrap();
         let cfg2: Config = read_config(&path).unwrap();
         assert_eq!(cfg2.default_env.as_deref(), Some("ml"));
-        assert_eq!(cfg2.backend.container_engine().unwrap(), ContainerEngine::Docker);
+        assert_eq!(cfg2.backend, Some(Backend::Container(ContainerEngine::Docker)));
     }
 
     #[test]
@@ -1337,5 +1334,25 @@ mod tests {
             "{:?}",
             read.activation_env
         );
+    }
+
+    /// A flag file is installed whole or not at all: the file in place is
+    /// replaced, never rewritten, and an invalid one leaves it as it was.
+    #[test]
+    fn a_flag_file_is_installed_whole_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("env/env.flags.yaml");
+        let src = dir.path().join("new.yaml");
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::write(&dst, "run:\n  all: [--old]\n").unwrap();
+        let held = dir.path().join("held");
+        fs::hard_link(&dst, &held).unwrap();
+        fs::write(&src, "run:\n  all: [--new]\n").unwrap();
+        install_flag_file(&src, &dst).unwrap();
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "run:\n  all: [--new]\n");
+        assert_eq!(fs::read_to_string(&held).unwrap(), "run:\n  all: [--old]\n", "replaced, not rewritten");
+        fs::write(&src, "run:\n  all: [--platform=linux/arm64]\n").unwrap();
+        assert!(install_flag_file(&src, &dst).is_err());
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "run:\n  all: [--new]\n");
     }
 }

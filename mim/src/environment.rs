@@ -613,15 +613,8 @@ pub fn set_default_environment(name: &str, write_scope: Scope) -> Result<()> {
     // Verify the environment exists somewhere
     config::find_env_scope(name)?;
 
-    let cfg_path = config::config_path(write_scope);
-    let base_cfg = config::read_config::<Config>(&cfg_path)
-        .or_else(|_| config::read_config::<Config>(&config::config_path(Scope::System)))
-        .unwrap_or_default();
-    let new_cfg = Config {
-        default_env: Some(name.to_string()),
-        ..base_cfg
-    };
-    config::write_config(&cfg_path, &new_cfg)
+    let cfg = config::read_scope_config(write_scope)?;
+    config::write_config(&config::config_path(write_scope), &Config { default_env: Some(name.to_string()), ..cfg })
 }
 
 /// Clear the default environment recorded in `write_scope`'s config, leaving
@@ -632,13 +625,8 @@ pub fn set_default_environment(name: &str, write_scope: Scope) -> Result<()> {
 /// machine-wide default (if one is set) becomes the effective answer again.
 /// Callers report which of the two happened via [`effective_default_env_name`].
 pub fn clear_default_environment(write_scope: Scope) -> Result<()> {
-    let cfg_path = config::config_path(write_scope);
-    let base_cfg = config::read_config::<Config>(&cfg_path).unwrap_or_default();
-    let new_cfg = Config {
-        default_env: None,
-        ..base_cfg
-    };
-    config::write_config(&cfg_path, &new_cfg)
+    let cfg = config::read_scope_config(write_scope)?;
+    config::write_config(&config::config_path(write_scope), &Config { default_env: None, ..cfg })
 }
 
 /// The default environment name that commands would resolve right now, or
@@ -812,8 +800,8 @@ pub(crate) fn resolve_env_or_default(name: Option<String>) -> Result<(String, Sc
 /// backend is native names none, so a container environment created on a host
 /// that cannot run native ones falls through to auto-detection rather than
 /// failing on the stale default.
-pub(crate) fn configured_container_engine(cfg: Option<Config>) -> Option<ContainerEngine> {
-    cfg.and_then(|c| c.backend.container_engine())
+pub(crate) fn configured_container_engine(backend: Option<Backend>) -> Option<ContainerEngine> {
+    backend.and_then(|b| b.container_engine())
 }
 
 /// What `rm <name>` took away: where it was, and the host home it mounted,
@@ -913,6 +901,35 @@ pub(crate) fn images_in_use() -> HashSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Setting the user's default records only the default: the engine
+    /// still comes from the machine-wide config, as it changes. A user's
+    /// config that cannot be read is an error, and is left as it is.
+    #[test]
+    fn a_users_default_leaves_the_system_engine_to_the_system() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        let ec = EnvironmentConfig::new_backend(
+            "e".to_string(), Backend::Native, String::new(), None, None, Vec::new(), Vec::new(),
+        );
+        cfg::write_env_config(Scope::Local, "e", &ec).unwrap();
+        let system = |backend| Config { default_env: None, backend: Some(backend) };
+        cfg::write_config(&cfg::config_path(Scope::System), &system(Backend::Container(ContainerEngine::Docker)))
+            .unwrap();
+        set_default_environment("e", Scope::Local).unwrap();
+        assert_eq!(cfg::active_backend(), Some(Backend::Container(ContainerEngine::Docker)));
+        cfg::write_config(&cfg::config_path(Scope::System), &system(Backend::Native)).unwrap();
+        assert_eq!(cfg::active_backend(), Some(Backend::Native), "the system's change shows");
+        assert_eq!(effective_default(), Some(("e".to_string(), Scope::Local)));
+        clear_default_environment(Scope::Local).unwrap();
+        assert_eq!(cfg::active_backend(), Some(Backend::Native));
+
+        let local = cfg::config_path(Scope::Local);
+        fs::write(&local, "engine: [").unwrap();
+        assert!(set_default_environment("e", Scope::Local).is_err());
+        assert!(clear_default_environment(Scope::Local).is_err());
+        assert_eq!(fs::read_to_string(&local).unwrap(), "engine: [", "left as it is");
+    }
 
     /// `rm` removes a named environment, keeping its mounted home, and a
     /// remnant of a failed `new` as one; a name with neither is not found.
@@ -1229,9 +1246,8 @@ mod tests {
     /// failing on the stale default.
     #[test]
     fn a_native_default_names_no_container_engine() {
-        let native = Config { default_env: None, backend: Backend::Native };
-        assert_eq!(configured_container_engine(Some(native)), None);
-        let podman = Config { default_env: None, backend: Backend::Container(ContainerEngine::Podman) };
+        assert_eq!(configured_container_engine(Some(Backend::Native)), None);
+        let podman = Backend::Container(ContainerEngine::Podman);
         assert_eq!(configured_container_engine(Some(podman)), Some(ContainerEngine::Podman));
         assert_eq!(configured_container_engine(None), None);
     }

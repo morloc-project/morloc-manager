@@ -46,7 +46,8 @@ use crate::inputs::{
     read_package_file, read_snapshot_files, remove_snapshot_files, validate_snapshot_removals,
 };
 use crate::materialize::{
-    forget_agent_solve, rematerialize_env, restore_pixi_files, snapshot_pixi_files, update_environment, UpdateRequest,
+    forget_agent_solve, rematerialize_env, restore_pixi_files, rollback_error, snapshot_pixi_files, update_environment,
+    UpdateRequest,
 };
 use crate::paths::resolve_mount_home;
 use crate::provision::{current_version_tag, require_current_version};
@@ -1460,7 +1461,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                         true
                     }
                     Some(_) => false,
-                    None => match cfg::read_active_config().map(|c| c.backend) {
+                    None => match cfg::active_backend() {
                         Some(Backend::Container(_)) => false,
                         // A configured Native default (or no config) still requires
                         // the host to be native-capable NOW: a stale `native` config
@@ -1497,11 +1498,13 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 check_docker_socket(eng);
                 eng
             } else if let Some(eng) = configured_container_engine(if system {
-                // System scope: check system config first, then local
-                cfg::read_config::<Config>(&cfg::config_path(Scope::System)).ok()
-                    .or_else(|| cfg::read_active_config())
+                // System scope: the system config's engine first.
+                cfg::read_config::<Config>(&cfg::config_path(Scope::System))
+                    .ok()
+                    .and_then(|c| c.backend)
+                    .or_else(cfg::active_backend)
             } else {
-                cfg::read_active_config()
+                cfg::active_backend()
             }) {
                 eng
             } else {
@@ -1555,14 +1558,11 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             )?;
             let target = arch::ContainerTarget::new(resolved_engine, arch)?;
 
-            // Ensure config exists (write default if first run)
-            if cfg::read_active_config().is_none() {
-                let cfg_path = cfg::config_path(scope);
-                let new_cfg = Config {
-                    default_env: None,
-                    backend: Backend::Container(resolved_engine),
-                };
-                cfg::write_config(&cfg_path, &new_cfg)?;
+            // The first environment's engine becomes the default.
+            if cfg::active_backend().is_none() {
+                let cfg = cfg::read_scope_config(scope)?;
+                let new_cfg = Config { backend: Some(Backend::Container(resolved_engine)), ..cfg };
+                cfg::write_config(&cfg::config_path(scope), &new_cfg)?;
             }
 
             // A dev env mounts a source tree the developer builds morloc from,
@@ -2305,16 +2305,28 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                         // build leaves no stored state that re-breaks later operations
                         // -- including the in-env agent's make-time solve, which reads
                         // toolchain.json/extras.json.
-                        let _ = cfg::write_env_config(env_scope, &env_name, &prev_ec);
-                        let _ = cfg::write_env_inputs(env_scope, &env_name, &prev_inputs);
+                        let mut failed = Vec::new();
+                        let mut undo = |what: &str, r: std::result::Result<(), String>| {
+                            if let Err(why) = r {
+                                failed.push(format!("{what} ({why})"));
+                            }
+                        };
+                        let text = |r: Result<()>| r.map_err(|e| e.to_string());
+                        undo("its configuration", text(cfg::write_env_config(env_scope, &env_name, &prev_ec)));
+                        undo("its inputs", text(cfg::write_env_inputs(env_scope, &env_name, &prev_inputs)));
                         if let Some(snap) = &cert_snapshot {
-                            let _ = cert::restore_certs(env_scope, &env_name, snap);
+                            undo("its certificates", text(cert::restore_certs(env_scope, &env_name, snap)));
                         }
-                        restore_pixi_files(&pixi_snapshot);
-                        let _ = envstore::EnvContext::new(&data_dir).restore_requirements(&req_snapshot);
+                        undo("its solver files", restore_pixi_files(&pixi_snapshot));
+                        undo(
+                            "its requirements",
+                            envstore::EnvContext::new(&data_dir)
+                                .restore_requirements(&req_snapshot)
+                                .map_err(|e| e.to_string()),
+                        );
                         forget_agent_solve(env_scope, &env_name);
                         drop(lock);
-                        return Err(e);
+                        return Err(rollback_error(e, &env_name, &failed));
                     }
                 }
             }

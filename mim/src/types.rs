@@ -277,21 +277,15 @@ impl<'de> Deserialize<'de> for Version {
 pub struct Config {
     /// Name of the environment used when a command is given no explicit `--env`.
     pub default_env: Option<String>,
-    /// Default execution backend (serialized under the historical `engine` key).
-    #[serde(rename = "engine", default = "default_backend")]
-    pub backend: Backend,
-}
-
-fn default_backend() -> Backend {
-    Backend::Container(ContainerEngine::Podman)
+    /// Default execution backend (serialized under the historical `engine`
+    /// key), when this scope's config sets one.
+    #[serde(rename = "engine", default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<Backend>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self {
-            default_env: None,
-            backend: Backend::Container(ContainerEngine::Podman),
-        }
+        Self { default_env: None, backend: None }
     }
 }
 
@@ -1153,48 +1147,28 @@ mod tests {
         assert_eq!(Config::default().default_env, None);
     }
 
+    /// A config that does not name an engine leaves it to the next scope.
     #[test]
-    fn default_config_uses_podman() {
-        assert_eq!(Config::default().backend.container_engine().unwrap(), ContainerEngine::Podman);
+    fn a_config_without_an_engine_names_none() {
+        assert_eq!(Config::default().backend, None);
+        let cfg: Config = serde_json::from_str(r#"{"default_env":"ml"}"#).unwrap();
+        assert_eq!(cfg.backend, None);
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("engine"));
     }
 
-    // The Backend abstraction must be on-disk compatible with the historical
-    // bare `engine:` field: existing config.json / env.yaml files (written
-    // before Backend existed) must still deserialize, and new writes must keep
-    // the same `engine` key so a downgrade or an older reader is unaffected.
+    /// The backend is stored under the `engine` key.
     #[test]
-    fn backend_reads_legacy_engine_field() {
+    fn backend_reads_and_writes_the_engine_key() {
         let legacy = r#"{"default_env":"ml","engine":"podman"}"#;
         let cfg: Config = serde_json::from_str(legacy).unwrap();
-        assert_eq!(cfg.backend.container_engine().unwrap(), ContainerEngine::Podman);
-        assert!(matches!(
-            cfg.backend,
-            Backend::Container(ContainerEngine::Podman)
-        ));
-    }
-
-    #[test]
-    fn backend_serializes_under_engine_key() {
-        let cfg = Config {
-            default_env: None,
-            backend: Backend::Container(ContainerEngine::Apptainer),
-        };
-        let json = serde_json::to_string(&cfg).unwrap();
-        assert!(json.contains(r#""engine":"apptainer""#), "got: {json}");
-        assert!(!json.contains("backend"), "backend must not leak on disk: {json}");
-    }
-
-    #[test]
-    fn native_backend_round_trips_under_engine_key() {
-        let cfg = Config {
-            default_env: None,
-            backend: Backend::Native,
-        };
-        let json = serde_json::to_string(&cfg).unwrap();
-        assert!(json.contains(r#""engine":"native""#), "got: {json}");
-        let back: Config = serde_json::from_str(&json).unwrap();
-        assert!(back.backend.is_native());
-        assert!(back.backend.container_engine().is_none());
+        assert_eq!(cfg.backend, Some(Backend::Container(ContainerEngine::Podman)));
+        for backend in [Backend::Container(ContainerEngine::Apptainer), Backend::Native] {
+            let cfg = Config { default_env: None, backend: Some(backend) };
+            let json = serde_json::to_string(&cfg).unwrap();
+            assert!(json.contains(&format!(r#""engine":"{}""#, backend.label())), "got: {json}");
+            assert!(!json.contains("backend"), "backend must not leak on disk: {json}");
+            assert_eq!(serde_json::from_str::<Config>(&json).unwrap().backend, Some(backend));
+        }
     }
 
     #[test]

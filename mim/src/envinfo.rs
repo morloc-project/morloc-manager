@@ -391,8 +391,10 @@ pub(crate) const OVERVIEW_DIRS: [(&str, &str); 4] = [
 pub(crate) fn overview() -> Overview {
     let engine = |scope| {
         cfg::read_config::<Config>(&cfg::config_path(scope))
-            .map(|c| c.backend.label().to_string())
-            .unwrap_or_else(|_| "unset".to_string())
+            .ok()
+            .and_then(|c| c.backend)
+            .map(|b| b.label().to_string())
+            .unwrap_or_else(|| "unset".to_string())
     };
     let directories = OVERVIEW_DIRS
         .iter()
