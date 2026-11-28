@@ -8,9 +8,13 @@
 //! (engine flags, images, shm-size, SELinux relabeling) live behind the
 //! container implementation, not in the shared request.
 
+pub mod in_container;
+pub mod native;
+
 use crate::environment;
 use crate::error::Result;
 use crate::types::{Backend, EnvironmentConfig, Phase, Scope};
+use crate::types::ContainerEngine;
 
 /// An environment resolved to its name, scope, and on-disk config.
 pub struct ResolvedEnv {
@@ -49,7 +53,7 @@ pub trait Runner {
 
     /// Launch a serve (the shared orchestration -- spec, port, token, record --
     /// lives in the `start` handler; this only launches + tracks the process).
-    fn serve(&self, env: &ResolvedEnv, req: &crate::ServeRequest) -> Result<crate::ServeOutcome>;
+    fn serve(&self, env: &ResolvedEnv, req: &crate::serve::plan::ServeRequest) -> Result<crate::serve::plan::ServeOutcome>;
 }
 
 pub struct ContainerRunner;
@@ -57,19 +61,19 @@ pub struct NativeRunner;
 
 impl Runner for ContainerRunner {
     fn run(&self, env: &ResolvedEnv, req: &RunRequest) -> Result<()> {
-        crate::container_run_env(env, req)
+        in_container::container_run_env(env, req)
     }
-    fn serve(&self, env: &ResolvedEnv, req: &crate::ServeRequest) -> Result<crate::ServeOutcome> {
-        crate::container_serve(env, req)
+    fn serve(&self, env: &ResolvedEnv, req: &crate::serve::plan::ServeRequest) -> Result<crate::serve::plan::ServeOutcome> {
+        in_container::container_serve(env, req)
     }
 }
 
 impl Runner for NativeRunner {
     fn run(&self, env: &ResolvedEnv, req: &RunRequest) -> Result<()> {
-        crate::native_run_env(env, req)
+        native::native_run_env(env, req)
     }
-    fn serve(&self, env: &ResolvedEnv, req: &crate::ServeRequest) -> Result<crate::ServeOutcome> {
-        crate::native_serve_launch(env, req)
+    fn serve(&self, env: &ResolvedEnv, req: &crate::serve::plan::ServeRequest) -> Result<crate::serve::plan::ServeOutcome> {
+        native::native_serve_launch(env, req)
     }
 }
 
@@ -93,4 +97,50 @@ pub fn run_in_env(
     };
     let env = ResolvedEnv { name, scope, ec };
     runner_for(&env.ec).run(&env, &req)
+}
+
+/// The status `run` uses for a failure of the engine itself: 125 for docker
+/// and podman, 255 for apptainer.
+pub(crate) fn engine_failure_status(engine: ContainerEngine) -> i32 {
+    if engine.is_oci() { 125 } else { 255 }
+}
+
+/// RUN-3: the status a command ended with, in the shell's convention: its
+/// exit code, or 128 + n when signal n killed it.
+pub(crate) fn command_exit_code(status: std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+}
+
+/// RUN-3: the status of a command run in a container, or `None` when the
+/// engine itself failed. Every other status, including 126, 127 and 128 + n,
+/// belongs to the command.
+pub(crate) fn container_command_status(engine: ContainerEngine, status: std::process::ExitStatus) -> Option<i32> {
+    match status.code() {
+        Some(c) if c == engine_failure_status(engine) => None,
+        _ => Some(command_exit_code(status)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RUN-3: only the engine's own failure status is the engine's; a
+    /// command's 126, 127 or signal death passes through as its status.
+    #[test]
+    fn a_command_status_is_never_taken_for_an_engine_error() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+        let exited = |c: i32| ExitStatus::from_raw(c << 8);
+        assert_eq!(container_command_status(ContainerEngine::Podman, exited(1)), Some(1));
+        assert_eq!(container_command_status(ContainerEngine::Podman, exited(126)), Some(126));
+        assert_eq!(container_command_status(ContainerEngine::Podman, exited(127)), Some(127));
+        assert_eq!(container_command_status(ContainerEngine::Podman, exited(130)), Some(130));
+        assert_eq!(container_command_status(ContainerEngine::Podman, exited(141)), Some(141));
+        assert_eq!(container_command_status(ContainerEngine::Podman, exited(125)), None);
+        assert_eq!(command_exit_code(ExitStatus::from_raw(15)), 143);
+        assert_eq!(container_command_status(ContainerEngine::Apptainer, exited(255)), None);
+        assert_eq!(container_command_status(ContainerEngine::Apptainer, exited(125)), Some(125));
+    }
 }

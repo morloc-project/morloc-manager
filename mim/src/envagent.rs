@@ -334,7 +334,7 @@ fn compiler_command(morloc: &str, activation: Option<&[(String, String)]>, home:
     let mut cmd = Command::new(morloc);
     if let Some(activation) = activation {
         morloc_deps::ambient::scrub(&mut cmd);
-        crate::apply_activation(&mut cmd, activation);
+        crate::runner::native::apply_activation(&mut cmd, activation);
     }
     cmd.env("MORLOC_HOME", home);
     cmd.env_remove("MORLOC_BUILD_HOOK");

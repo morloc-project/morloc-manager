@@ -76,3 +76,32 @@ impl From<morloc_deps::error::DepsError> for ManagerError {
         ManagerError::EnvError(e.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_command_renders() {
+        let err = ManagerError::NoCommand;
+        assert!(err.to_string().contains("No command"));
+    }
+
+    #[test]
+    fn no_default_environment_suggests_new() {
+        let err = ManagerError::NoDefaultEnvironment;
+        assert!(err.to_string().contains("new"));
+    }
+
+    #[test]
+    fn config_permission_denied_mentions_permissions() {
+        let err = ManagerError::ConfigPermissionDenied("/etc/morloc/config.json".to_string());
+        assert!(err.to_string().contains("Permission"));
+    }
+
+    #[test]
+    fn freeze_error_renders() {
+        let err = ManagerError::FreezeError("tar error".to_string());
+        assert!(err.to_string().contains("Freeze failed"));
+    }
+}

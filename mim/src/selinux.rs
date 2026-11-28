@@ -78,3 +78,33 @@ fn normalize_trailing(p: &str) -> String {
     }
     s
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_is_unsafe() {
+        assert!(!is_safe_to_relabel("/"));
+    }
+
+    #[test]
+    fn tmp_is_unsafe() {
+        assert!(!is_safe_to_relabel("/tmp"));
+    }
+
+    #[test]
+    fn tmp_subdir_is_unsafe() {
+        assert!(!is_safe_to_relabel("/tmp/foo"));
+    }
+
+    #[test]
+    fn home_subdir_is_safe() {
+        assert!(is_safe_to_relabel("/home/user/project"));
+    }
+
+    #[test]
+    fn var_tmp_is_unsafe() {
+        assert!(!is_safe_to_relabel("/var/tmp"));
+    }
+}

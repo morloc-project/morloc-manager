@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use crate::error::ManagerError;
 type MimResult<T> = crate::error::Result<T>;
 use crate::types::ContainerEngine;
+use std::fs;
 
 // ======================================================================
 // Configuration records
@@ -1089,8 +1090,79 @@ pub fn exit_code_to_int(status: ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
 
+pub(crate) fn check_docker_socket(engine: ContainerEngine) {
+    use std::path::Path;
+    if engine != ContainerEngine::Docker {
+        return;
+    }
+    let socket = Path::new("/var/run/docker.sock");
+    if !socket.exists() {
+        eprintln!("Warning: Docker socket not found at /var/run/docker.sock");
+        eprintln!("  Docker may not be installed or the daemon may not be running.");
+    } else if nix::unistd::access(socket, nix::unistd::AccessFlags::R_OK).is_err() {
+        eprintln!("Warning: Cannot access Docker socket. You may need to:");
+        eprintln!("  sudo usermod -aG docker $USER  # then log out and back in");
+    }
+}
+
+/// Returns Err with a clear message if Docker is selected but its socket is unreachable.
+pub(crate) fn require_docker_socket(engine: ContainerEngine) -> crate::error::Result<()> {
+    use std::path::Path;
+    if engine != ContainerEngine::Docker {
+        return Ok(());
+    }
+    let socket = Path::new("/var/run/docker.sock");
+    if !socket.exists() {
+        return Err(ManagerError::EnvError(
+            "Docker socket not found at /var/run/docker.sock. Ensure Docker is installed and the daemon is running.".to_string()
+        ));
+    }
+    if nix::unistd::access(socket, nix::unistd::AccessFlags::R_OK).is_err() {
+        return Err(ManagerError::EnvError(
+            "Cannot access Docker socket. Add your user to the docker group:\n  \
+             sudo usermod -aG docker $USER  # then log out and back in".to_string()
+        ));
+    }
+    Ok(())
+}
+
+/// Check if Podman is configured to see rootful images from rootless contexts.
+/// Returns true if additionalimagestore is configured (or not needed).
+pub(crate) fn check_podman_additional_stores(engine: ContainerEngine) -> bool {
+    if engine != ContainerEngine::Podman {
+        return true;
+    }
+    // Root doesn't need additional stores — it owns the store
+    if nix::unistd::getuid().is_root() {
+        return true;
+    }
+    let rootful_store = std::path::Path::new("/var/lib/containers/storage");
+    if !rootful_store.is_dir() {
+        // No rootful store exists, nothing to configure
+        return true;
+    }
+    // Check system and user storage.conf for additionalimagestores
+    for path in &[
+        "/etc/containers/storage.conf",
+        &format!(
+            "{}/.config/containers/storage.conf",
+            dirs::home_dir()
+                .unwrap_or_default()
+                .to_string_lossy()
+        ),
+    ] {
+        if let Ok(contents) = fs::read_to_string(path) {
+            if contents.contains("/var/lib/containers/storage") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::arch;
 
     /// RUN-1: the daemon's mapping, read from real `docker info` output.
     #[test]
@@ -1255,5 +1327,251 @@ mod tests {
             classify_inspect(Err(io::Error::from(io::ErrorKind::PermissionDenied))),
             Probe::Unknown(_)
         ));
+    }
+
+    #[test]
+    fn oci_run_args_carry_the_platform_after_user_flags_and_before_the_image() {
+        let mut cfg = RunConfig::new("img");
+        cfg.platform = Some(arch::Arch::X86_64);
+        cfg.extra_flags = vec!["--no-cache".to_string()];
+        for engine in [ContainerEngine::Docker, ContainerEngine::Podman] {
+            let args = build_run_args(engine, &engine_specific_run_flags(engine), &cfg);
+            let at = |flag: &str| args.iter().position(|a| a == flag).unwrap_or_else(|| panic!("{flag} missing: {args:?}"));
+            assert_eq!(args[at("--platform") + 1], "linux/amd64");
+            // Last wins for the engine, so the image's own platform comes after
+            // anything a flag file or -x could have added.
+            assert!(at("--no-cache") < at("--platform"));
+            assert!(at("--platform") < at("img"));
+        }
+        // Apptainer has no such flag.
+        let args = build_run_args(ContainerEngine::Apptainer, &[], &cfg);
+        assert!(!args.iter().any(|a| a == "--platform"), "{args:?}");
+        // Unset: nothing is emitted, so the engine's own default applies.
+        cfg.platform = None;
+        let args = build_run_args(ContainerEngine::Docker, &[], &cfg);
+        assert!(!args.iter().any(|a| a == "--platform"), "{args:?}");
+    }
+
+    #[test]
+    fn build_args_carry_the_platform_after_user_flags_and_before_the_context() {
+        let cfg = BuildConfig {
+            dockerfile: "/tmp/Dockerfile".to_string(),
+            context: "/tmp/ctx".to_string(),
+            tag: "test:v1".to_string(),
+            build_args: Vec::new(),
+            extra_flags: vec!["--no-cache".to_string()],
+            platform: Some(arch::Arch::Arm64),
+        };
+        let args = build_build_args(&cfg);
+        let at = |flag: &str| args.iter().position(|a| a == flag).unwrap();
+        assert_eq!(args[at("--platform") + 1], "linux/arm64");
+        assert!(at("--no-cache") < at("--platform"));
+        assert!(at("--platform") < at("/tmp/ctx"));
+    }
+
+    #[test]
+    fn build_run_args_minimal() {
+        let cfg = RunConfig::new("myimage:latest");
+        let args = build_run_args(
+            ContainerEngine::Docker,
+            &engine_specific_run_flags(ContainerEngine::Docker),
+            &cfg,
+        );
+        assert_eq!(args[0], "run");
+        assert!(args.contains(&"--rm".to_string()));
+        assert!(args.contains(&"myimage:latest".to_string()));
+        assert!(!args.contains(&"-it".to_string()));
+    }
+
+    #[test]
+    fn build_run_args_podman_userns() {
+        let cfg = RunConfig::new("myimage:latest");
+        let args = build_run_args(
+            ContainerEngine::Podman,
+            &engine_specific_run_flags(ContainerEngine::Podman),
+            &cfg,
+        );
+        assert!(args.contains(&"--userns=keep-id".to_string()));
+    }
+
+    #[test]
+    fn build_run_args_interactive() {
+        let mut cfg = RunConfig::new("img");
+        cfg.interactive = true;
+        let args = build_run_args(
+            ContainerEngine::Docker,
+            &engine_specific_run_flags(ContainerEngine::Docker),
+            &cfg,
+        );
+        // -i and -t are emitted as separate flags; -i is unconditional
+        // so piped stdin works, -t is added for interactive sessions.
+        assert!(args.contains(&"-i".to_string()));
+        assert!(args.contains(&"-t".to_string()));
+    }
+
+    /// Apptainer's `--bind` takes only `ro`/`rw` as options and aborts on any
+    /// other, and it needs no relabel: the process keeps the user's own SELinux
+    /// context. A suffix meant for docker/podman must never reach it.
+    #[test]
+    fn apptainer_binds_carry_no_selinux_suffix() {
+        let mut cfg = RunConfig::new("/path/to/base.sif");
+        cfg.bind_mounts = vec![("/host".to_string(), "/container".to_string())];
+        cfg.selinux_suffix = ":z".to_string();
+        cfg.command = Some(vec!["true".to_string()]);
+        let args = build_run_args(ContainerEngine::Apptainer, &[], &cfg);
+        assert!(args.windows(2).any(|w| w == ["--bind", "/host:/container"]), "{args:?}");
+        assert!(!args.iter().any(|a| a.ends_with(":z")), "{args:?}");
+    }
+
+    #[test]
+    fn build_run_args_selinux_suffix() {
+        let mut cfg = RunConfig::new("img");
+        cfg.bind_mounts = vec![("/host".to_string(), "/container".to_string())];
+        cfg.selinux_suffix = ":z".to_string();
+        let args = build_run_args(
+            ContainerEngine::Docker,
+            &engine_specific_run_flags(ContainerEngine::Docker),
+            &cfg,
+        );
+        assert!(args.contains(&"-v".to_string()));
+        assert!(args.contains(&"/host:/container:z".to_string()));
+    }
+
+    #[test]
+    fn build_run_args_workdir() {
+        let mut cfg = RunConfig::new("img");
+        cfg.work_dir = Some("/work".to_string());
+        let args = build_run_args(
+            ContainerEngine::Docker,
+            &engine_specific_run_flags(ContainerEngine::Docker),
+            &cfg,
+        );
+        assert!(args.contains(&"-w".to_string()));
+        assert!(args.contains(&"/work".to_string()));
+    }
+
+    #[test]
+    fn build_run_args_read_only() {
+        let mut cfg = RunConfig::new("img");
+        cfg.read_only = true;
+        let args = build_run_args(
+            ContainerEngine::Docker,
+            &engine_specific_run_flags(ContainerEngine::Docker),
+            &cfg,
+        );
+        assert!(args.contains(&"--read-only".to_string()));
+    }
+
+    #[test]
+    fn build_run_args_command_at_end() {
+        let mut cfg = RunConfig::new("img");
+        cfg.command = Some(vec![
+            "morloc".to_string(),
+            "make".to_string(),
+            "-o".to_string(),
+            "svc".to_string(),
+            "svc.loc".to_string(),
+        ]);
+        let args = build_run_args(
+            ContainerEngine::Docker,
+            &engine_specific_run_flags(ContainerEngine::Docker),
+            &cfg,
+        );
+        let img_idx = args.iter().position(|a| a == "img").unwrap();
+        let cmd_idx = args.iter().position(|a| a == "morloc").unwrap();
+        assert!(img_idx < cmd_idx);
+    }
+
+    #[test]
+    fn build_build_args_includes_tag_and_dockerfile() {
+        let cfg = BuildConfig {
+            dockerfile: "/tmp/Dockerfile".to_string(),
+            context: "/tmp/ctx".to_string(),
+            tag: "test:v1".to_string(),
+            build_args: vec![("BASE".to_string(), "ubuntu:22.04".to_string())],
+            extra_flags: Vec::new(),
+            platform: None,
+        };
+        let args = build_build_args(&cfg);
+        assert_eq!(args[0], "build");
+        assert!(args.contains(&"-f".to_string()));
+        assert!(args.contains(&"-t".to_string()));
+        assert!(args.contains(&"--build-arg".to_string()));
+        assert_eq!(args.last().unwrap(), "/tmp/ctx");
+    }
+
+    #[test]
+    fn build_build_args_includes_extra_flags_before_context() {
+        let cfg = BuildConfig {
+            dockerfile: "/tmp/Dockerfile".to_string(),
+            context: "/tmp/ctx".to_string(),
+            tag: "test:v1".to_string(),
+            build_args: vec![("BASE".to_string(), "ubuntu:22.04".to_string())],
+            extra_flags: vec!["--no-cache".to_string()],
+            platform: None,
+        };
+        let args = build_build_args(&cfg);
+        let flag_idx = args.iter().position(|a| a == "--no-cache").unwrap();
+        let ctx_idx = args.iter().position(|a| a == "/tmp/ctx").unwrap();
+        assert!(flag_idx < ctx_idx);
+    }
+
+    #[test]
+    fn build_run_args_apptainer_with_command() {
+        let mut cfg = RunConfig::new("/path/to/base.sif");
+        cfg.command = Some(vec!["morloc".to_string(), "--version".to_string()]);
+        cfg.bind_mounts = vec![("/host/data".to_string(), "/opt/morloc".to_string())];
+        cfg.env = vec![("MORLOC_HOME".to_string(), "/opt/morloc".to_string())];
+        cfg.work_dir = Some("/tmp".to_string());
+        let args = build_run_args(ContainerEngine::Apptainer, &[], &cfg);
+        // Subcommand should be `exec` (not `run`/`shell`).
+        assert_eq!(args[0], "exec");
+        // Bind translation.
+        assert!(args.windows(2).any(|w| w == ["--bind", "/host/data:/opt/morloc"]));
+        // Env translation.
+        assert!(args.windows(2).any(|w| w == ["--env", "MORLOC_HOME=/opt/morloc"]));
+        // Workdir translation: -w -> --pwd.
+        assert!(args.windows(2).any(|w| w == ["--pwd", "/tmp"]));
+        // No `-i`, `-t`, `--rm`, `--user`, `--name`, `--shm-size`, `-p`, `-v`, `-w`, `-e` in argv.
+        for forbidden in ["-i", "-t", "--rm", "--user", "--name", "--shm-size", "-v", "-w", "-e"] {
+            assert!(
+                !args.iter().any(|a| a == forbidden),
+                "argv leaked a Docker-style flag: {forbidden} in {:?}", args
+            );
+        }
+        // Image and command come at the end.
+        let img_idx = args.iter().position(|a| a == "/path/to/base.sif").unwrap();
+        assert!(args[img_idx + 1..].contains(&"morloc".to_string()));
+        assert!(args[img_idx + 1..].contains(&"--version".to_string()));
+    }
+
+    #[test]
+    fn build_run_args_apptainer_shell() {
+        let mut cfg = RunConfig::new("/path/to/base.sif");
+        cfg.interactive = true;
+        cfg.command = Some(vec!["/bin/bash".to_string()]);
+        let args = build_run_args(ContainerEngine::Apptainer, &[], &cfg);
+        assert_eq!(args[0], "shell");
+        // After the image, `shell` does not append the command (it's the shell itself).
+        let img_idx = args.iter().position(|a| a == "/path/to/base.sif").unwrap();
+        assert!(args[img_idx + 1..].is_empty());
+    }
+
+    #[test]
+    fn build_run_args_apptainer_no_command_uses_run() {
+        let cfg = RunConfig::new("/path/to/base.sif");
+        let args = build_run_args(ContainerEngine::Apptainer, &[], &cfg);
+        // No command and not shell -> `apptainer run <sif>` invokes runscript.
+        assert_eq!(args[0], "run");
+    }
+
+    #[test]
+    fn build_run_args_apptainer_drops_shm_size() {
+        let mut cfg = RunConfig::new("/path/to/base.sif");
+        cfg.shm_size = Some("1g".to_string());
+        cfg.command = Some(vec!["true".to_string()]);
+        let args = build_run_args(ContainerEngine::Apptainer, &[], &cfg);
+        assert!(!args.iter().any(|a| a == "--shm-size"));
+        assert!(!args.iter().any(|a| a == "1g"));
     }
 }

@@ -282,7 +282,7 @@ pub fn run(list: bool, tag: Option<String>, morloc_version: Option<String>, forc
 }
 
 fn ensure_tar() -> Result<()> {
-    if crate::which("tar") {
+    if crate::hostprobe::which("tar") {
         Ok(())
     } else {
         Err(ManagerError::EnvError(

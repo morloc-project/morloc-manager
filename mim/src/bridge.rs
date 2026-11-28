@@ -189,6 +189,9 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use crate::types::EnvironmentConfig;
+use crate::types::ContainerEngine;
+use crate::error::ManagerError;
 
 /// Static configuration the bridge needs to compose a SLURM wrap.
 ///
@@ -567,4 +570,76 @@ mod resource_tests {
         let all = ResourceSpec { mem_gb: 32, time_s: 90061, cpus: 8, gpus: 2 };
         assert_eq!(resource_args(&all), ["--mem=32G", "--time=1-01:01:01", "--cpus-per-task=8", "--gres=gpu:2"]);
     }
+}
+
+/// Fixed in-container path the SLURM bridge socket is bind-mounted to.
+/// libmorloc.so reads this via `MORLOC_BRIDGE_SOCKET` (set when
+/// `mim run --slurm-bridge` is in effect).
+pub(crate) const BRIDGE_SOCK_IN_CONTAINER: &str = "/run/morloc-bridge.sock";
+
+/// Pick a per-process socket path under `$XDG_RUNTIME_DIR` (or `/tmp`
+/// fallback). The pid suffix avoids collisions across concurrent
+/// `mim run --slurm-bridge` invocations.
+fn bridge_socket_path() -> std::path::PathBuf {
+    let dir = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/tmp".to_string());
+    std::path::PathBuf::from(dir).join(format!("morloc-bridge-{}.sock", std::process::id()))
+}
+
+/// Validate the given env can host a SLURM bridge and spawn one. The
+/// returned handle owns the listener thread + socket; dropping it
+/// shuts the bridge down and unlinks the socket.
+///
+/// The bridge does NOT directly invoke `apptainer exec` on the compute
+/// node; the wrap command is `mim run --env <name>
+/// --slurm-bridge -- <nexus> --call-packet ...` so each compute-node
+/// nexus comes up under the same env the driver uses (and can
+/// recursively dispatch further remote calls). The bridge carries the
+/// absolute path to the mim binary (the currently-running
+/// process) and the env name to pin on every worker.
+pub(crate) fn setup_slurm_bridge(ec: &EnvironmentConfig) -> crate::error::Result<BridgeHandle> {
+    // Apptainer is the recommended engine for HPC -- its `.sif` is a
+    // single shared-FS file and `$HOME` auto-mount makes path mirroring
+    // automatic. Other engines work as long as the user can get the
+    // image onto every compute node (registry pull or pre-populated
+    // store); warn but don't reject so users on Podman/Docker clusters
+    // aren't forced to recreate envs.
+    if ec.engine()? != ContainerEngine::Apptainer {
+        eprintln!(
+            "warning: SLURM bridge with engine {:?}: ensure the env's image is \
+             reachable from every compute node (registry or pre-populated \
+             store). Apptainer is the recommended engine on HPC clusters.",
+            ec.engine()?,
+        );
+    }
+
+    // Sanity: confirm the env was actually built so the compute-node
+    // `mim run` won't fail at image lookup. Equivalent to
+    // `active_image()` resolving to a real path/tag.
+    let image = ec.active_image();
+    if image.is_empty() {
+        return Err(ManagerError::EnvError(
+            "Environment has no resolvable image. Run `mim update` first.".into(),
+        ));
+    }
+
+    // The wrap command on the compute node is
+    //   <this mim> run --slurm-bridge -- <nexus> --call-packet ...
+    // For path-mirroring to work, this binary must be at the same
+    // absolute path on every compute node. The typical setup is
+    // `~/.local/bin/mim` on NFS-mounted $HOME; users with a
+    // non-mirrored layout need to install mim at a path
+    // visible to every node.
+    let morloc_manager_exe = std::env::current_exe().map_err(|e| {
+        ManagerError::EnvError(format!("resolve mim path: {e}"))
+    })?;
+
+    let sock_path = bridge_socket_path();
+    spawn_bridge(
+        &sock_path,
+        BridgeConfig { morloc_manager_exe, env_name: ec.name.clone() },
+    )
+    .map_err(|e| ManagerError::EnvError(format!("spawn slurm bridge: {e}")))
 }

@@ -8,6 +8,7 @@ use crate::container::{self, image_exists_locally, Probe};
 use crate::error::{ManagerError, Result};
 use crate::serve;
 use crate::types::*;
+use crate::paths;
 
 // ======================================================================
 // Public types
@@ -145,7 +146,7 @@ pub fn remove_environment(engine: Option<ContainerEngine>, scope: Scope, name: &
 
     match config::read_serve_runtime(scope, name).and_then(|rt| rt.handle) {
         Some(ServeHandle::Native { pid, pgid, start, boot }) => {
-            if let crate::NativeStop::Stale(why) = crate::stop_native_serve(pid, pgid, start, boot.as_deref())? {
+            if let crate::serve::leader::NativeStop::Stale(why) = crate::serve::leader::stop_native_serve(pid, pgid, start, boot.as_deref())? {
                 eprintln!("'{name}' was not serving: {why}.");
             }
         }
@@ -182,7 +183,7 @@ pub fn remove_environment(engine: Option<ContainerEngine>, scope: Scope, name: &
         }
         // The solved conda prefix lives in an engine volume rather than under the
         // env data dir.
-        let volume = serve::prefix_volume(&config::env_data_dir(scope, name));
+        let volume = paths::prefix_volume(&config::env_data_dir(scope, name));
         remove_engine_object(engine, "volume", &volume, || {
             let _ = container::volume_remove(engine, &volume);
         })?;
@@ -358,13 +359,13 @@ pub fn rename_environment(
     };
 
     // The solved prefix, keyed on the data directory path (see
-    // `serve::prefix_volume`). Copied first: it is the slow step and the one
+    // `paths::prefix_volume`). Copied first: it is the slow step and the one
     // most likely to fail, and until the directories move nothing else has
     // changed.
     let mut old_volume: Option<String> = None;
     let mut old_tag: Option<String> = None;
     if let Some(engine) = engine {
-        let from = serve::prefix_volume(&old_data);
+        let from = paths::prefix_volume(&old_data);
         let has_volume = match container::probe(engine, "volume", &from) {
             Probe::Present => true,
             Probe::Absent => false,
@@ -387,9 +388,9 @@ pub fn rename_environment(
                      copy it with; rebuild first with 'mim update --env {old}'."
                 )));
             };
-            let to = serve::prefix_volume(&new_data);
+            let to = paths::prefix_volume(&new_data);
             eprintln!("Copying the solved conda prefix of '{old}' to its new volume...");
-            let mount = format!("{}/.pixi", serve::CONTAINER_PIXI_DIR);
+            let mount = format!("{}/.pixi", paths::CONTAINER_PIXI_DIR);
             let platform = ec.oci_arch()?;
             if let Err(msg) = container::volume_copy(engine, image, platform, &from, &to, &mount) {
                 let _ = container::volume_remove(engine, &to);
@@ -673,6 +674,21 @@ fn resolve_default_env_name() -> Result<String> {
 // Internal
 // ======================================================================
 
+/// The programs installed in an environment, by name, read from the program
+/// database. Directory names only: this notices what a build added, and says
+/// nothing about whether what it added is sound.
+pub(crate) fn installed_program_names(data_dir: &std::path::Path) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    if let Ok(entries) = std::fs::read_dir(data_dir.join("exe")) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                names.insert(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    names
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -817,7 +833,7 @@ mod tests {
             host: "127.0.0.1".to_string(),
             port: 9000,
             token_required: false,
-            handle: Some(crate::native_serve_handle(pid)),
+            handle: Some(crate::serve::leader::native_serve_handle(pid)),
         };
         config::write_serve_runtime(Scope::Local, "srv", &record).unwrap();
         remove_environment(None, Scope::Local, "srv").unwrap();
@@ -841,5 +857,28 @@ mod tests {
         remove_environment(None, Scope::Local, "ro").unwrap();
         assert!(!config::env_data_dir(Scope::Local, "ro").exists());
         assert!(!config::env_config_path(Scope::Local, "ro").exists());
+    }
+
+    #[test]
+    fn an_install_reports_what_it_added_by_module_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("exe");
+        std::fs::create_dir_all(exe.join("dna")).unwrap();
+        let before = installed_program_names(dir.path());
+        assert_eq!(before.iter().map(String::as_str).collect::<Vec<_>>(), ["dna"]);
+
+        // A second program appears; a rebuild of the first does not.
+        std::fs::create_dir_all(exe.join("util")).unwrap();
+        let after = installed_program_names(dir.path());
+        let new: Vec<&str> = after.difference(&before).map(String::as_str).collect();
+        assert_eq!(new, ["util"]);
+    }
+
+    #[test]
+    fn an_environment_with_no_program_database_lists_nothing() {
+        // A fresh environment, or one whose programs were never built: the
+        // absence is not an error, it is an empty set.
+        let dir = tempfile::tempdir().unwrap();
+        assert!(installed_program_names(dir.path()).is_empty());
     }
 }

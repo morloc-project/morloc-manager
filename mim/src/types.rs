@@ -923,6 +923,14 @@ impl ServeRuntime {
     }
 }
 
+/// The light (`--base light`) base image for container builds. Fully qualified
+/// (registry + `library/` namespace) so podman resolves it without a
+/// containers-registries.conf: podman refuses to expand a bare short name like
+/// `debian:bookworm-slim` when no unqualified-search-registries config is present
+/// (common on NixOS), whereas docker silently assumes Docker Hub. The explicit
+/// form works identically on both.
+pub(crate) const CONTAINER_BASE_IMAGE: &str = "docker.io/library/debian:bookworm-slim";
+
 #[cfg(test)]
 mod exposure_tests {
     use super::*;
@@ -1048,5 +1056,332 @@ mod shm_size_tests {
         for raw in ["", "0", "0g", "-1g", "g", "2x", "2 g", "2gg", "1.g", ".5g", "2g2", "abc"] {
             assert!(parse_shm_size(raw).is_err(), "input {raw:?} should be rejected");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn show_version_formats_correctly() {
+        assert_eq!(Version::new(0, 67, 0).show(), "0.67.0");
+    }
+
+    #[test]
+    fn parse_version_round_trips() {
+        assert_eq!("0.67.0".parse::<Version>().ok(), Some(Version::new(0, 67, 0)));
+    }
+
+    #[test]
+    fn parse_version_rejects_invalid() {
+        assert!("abc".parse::<Version>().is_err());
+    }
+
+    #[test]
+    fn parse_version_rejects_incomplete() {
+        assert!("0.67".parse::<Version>().is_err());
+    }
+
+    #[test]
+    fn version_ordering_is_semantic() {
+        assert!(Version::new(1, 0, 0) > Version::new(0, 99, 99));
+    }
+
+    #[test]
+    fn version_ordering_minor() {
+        assert!(Version::new(0, 2, 0) > Version::new(0, 1, 99));
+    }
+
+    #[test]
+    fn version_equality() {
+        assert_eq!(Version::new(0, 67, 0), Version::new(0, 67, 0));
+    }
+
+    #[test]
+    fn parse_version_with_prerelease() {
+        for (input, expected_pre) in [
+            ("0.77.0-rc.1", "rc.1"),
+            ("1.0.0-alpha", "alpha"),
+            ("1.0.0-beta.2", "beta.2"),
+            ("0.1.0-dev.20260414", "dev.20260414"),
+        ] {
+            let ver: Version = input.parse().unwrap();
+            assert_eq!(ver.prerelease, Some(expected_pre.to_string()), "input: {input}");
+            assert_eq!(ver.show(), input, "round-trip failed for: {input}");
+        }
+    }
+
+    #[test]
+    fn prerelease_sorts_before_release() {
+        let rc: Version = "0.77.0-rc.1".parse().unwrap();
+        let release = Version::new(0, 77, 0);
+        assert!(rc < release);
+    }
+
+    #[test]
+    fn default_config_has_no_default_env() {
+        assert_eq!(Config::default().default_env, None);
+    }
+
+    #[test]
+    fn default_config_uses_podman() {
+        assert_eq!(Config::default().backend.container_engine().unwrap(), ContainerEngine::Podman);
+    }
+
+    // The Backend abstraction must be on-disk compatible with the historical
+    // bare `engine:` field: existing config.json / env.yaml files (written
+    // before Backend existed) must still deserialize, and new writes must keep
+    // the same `engine` key so a downgrade or an older reader is unaffected.
+    #[test]
+    fn backend_reads_legacy_engine_field() {
+        let legacy = r#"{"default_env":"ml","engine":"podman"}"#;
+        let cfg: Config = serde_json::from_str(legacy).unwrap();
+        assert_eq!(cfg.backend.container_engine().unwrap(), ContainerEngine::Podman);
+        assert!(matches!(
+            cfg.backend,
+            Backend::Container(ContainerEngine::Podman)
+        ));
+    }
+
+    #[test]
+    fn backend_serializes_under_engine_key() {
+        let cfg = Config {
+            default_env: None,
+            backend: Backend::Container(ContainerEngine::Apptainer),
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains(r#""engine":"apptainer""#), "got: {json}");
+        assert!(!json.contains("backend"), "backend must not leak on disk: {json}");
+    }
+
+    #[test]
+    fn native_backend_round_trips_under_engine_key() {
+        let cfg = Config {
+            default_env: None,
+            backend: Backend::Native,
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains(r#""engine":"native""#), "got: {json}");
+        let back: Config = serde_json::from_str(&json).unwrap();
+        assert!(back.backend.is_native());
+        assert!(back.backend.container_engine().is_none());
+    }
+
+    #[test]
+    fn flag_config_default_is_all_empty() {
+        let fc = FlagConfig::default();
+        for phase in [Phase::Build, Phase::Run, Phase::Start] {
+            for eng in [
+                ContainerEngine::Docker,
+                ContainerEngine::Podman,
+                ContainerEngine::Apptainer,
+            ] {
+                assert!(fc.materialize(phase, eng).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn flag_config_materialize_concatenates_all_then_engine() {
+        let yaml = r#"
+run:
+  all:
+    - --shared
+  apptainer:
+    - --ignore-subuid
+"#;
+        let fc: FlagConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(
+            fc.materialize(Phase::Run, ContainerEngine::Apptainer),
+            vec!["--shared", "--ignore-subuid"]
+        );
+        assert_eq!(
+            fc.materialize(Phase::Run, ContainerEngine::Docker),
+            vec!["--shared"]
+        );
+        assert!(fc.materialize(Phase::Start, ContainerEngine::Apptainer).is_empty());
+    }
+
+    #[test]
+    fn flag_config_build_phase_materializes_like_the_others() {
+        let yaml = r#"
+build:
+  all:
+    - --no-cache
+  podman:
+    - --format=docker
+run:
+  podman:
+    - --nv
+"#;
+        let fc: FlagConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(
+            fc.materialize(Phase::Build, ContainerEngine::Podman),
+            vec!["--no-cache", "--format=docker"]
+        );
+        assert_eq!(
+            fc.materialize(Phase::Build, ContainerEngine::Docker),
+            vec!["--no-cache"]
+        );
+        // The phases do not leak into each other.
+        assert_eq!(fc.materialize(Phase::Run, ContainerEngine::Podman), vec!["--nv"]);
+    }
+
+    #[test]
+    fn flag_config_rejects_unknown_section() {
+        let yaml = "runn:\n  apptainer:\n    - --nv\n";
+        let err = serde_yaml::from_str::<FlagConfig>(yaml).unwrap_err();
+        assert!(err.to_string().contains("runn"), "got: {err}");
+    }
+
+    #[test]
+    fn flag_config_rejects_unknown_engine() {
+        let yaml = "run:\n  aptainer:\n    - --nv\n";
+        let err = serde_yaml::from_str::<FlagConfig>(yaml).unwrap_err();
+        assert!(err.to_string().contains("aptainer"), "got: {err}");
+    }
+
+    #[test]
+    fn flag_config_rejects_scalar_as_list() {
+        let yaml = "run:\n  apptainer: --nv\n";
+        let err = serde_yaml::from_str::<FlagConfig>(yaml).unwrap_err();
+        assert!(
+            err.to_string().to_lowercase().contains("sequence")
+                || err.to_string().to_lowercase().contains("list")
+                || err.to_string().to_lowercase().contains("invalid"),
+            "got: {err}"
+        );
+    }
+
+    #[test]
+    fn flag_config_singularity_alias_resolves_to_apptainer() {
+        let yaml = "run:\n  singularity:\n    - --nv\n";
+        let fc: FlagConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(
+            fc.materialize(Phase::Run, ContainerEngine::Apptainer),
+            vec!["--nv"]
+        );
+    }
+
+    #[test]
+    fn read_flag_config_absent_file_returns_default() {
+        let dir = tempfile::tempdir().unwrap();
+        // env.flags.yaml at default scope path won't exist for an env name
+        // we just made up. Materialize should still work.
+        let fc = FlagConfig::default();
+        assert!(fc.materialize(Phase::Run, ContainerEngine::Apptainer).is_empty());
+        // keep `dir` alive
+        drop(dir);
+    }
+
+    #[test]
+    fn container_engine_deserializes_apptainer() {
+        let j: ContainerEngine = serde_json::from_str("\"apptainer\"").unwrap();
+        assert_eq!(j, ContainerEngine::Apptainer);
+    }
+
+    #[test]
+    fn container_engine_deserializes_singularity_as_apptainer() {
+        let j: ContainerEngine = serde_json::from_str("\"singularity\"").unwrap();
+        assert_eq!(j, ContainerEngine::Apptainer);
+    }
+
+    #[test]
+    fn container_engine_apptainer_serializes_as_apptainer() {
+        let s = serde_json::to_string(&ContainerEngine::Apptainer).unwrap();
+        assert_eq!(s, "\"apptainer\"");
+    }
+
+    #[test]
+    fn active_image_apptainer_prefers_layered_sif() {
+        let ec = EnvironmentConfig {
+            schema_version: crate::types::CURRENT_ENV_SCHEMA,
+            name: "test".to_string(),
+            base_image: "ghcr.io/morloc-project/morloc/morloc-full:0.85.0".to_string(),
+            original_image: None,
+            dockerfile: None,
+            content_hash: None,
+            built_image: None,
+            singularity_def: None,
+            def_content_hash: None,
+            base_sif: Some("/base.sif".to_string()),
+            layered_sif: Some("/layered.sif".to_string()),
+            backend: Backend::Container(ContainerEngine::Apptainer),
+            shm_size: "512m".to_string(),
+            morloc_version: None,
+            system_packages: Vec::new(),
+            conda_packages: Vec::new(),
+            dev: None,
+            local_runtime: None,
+            cert_bundle: None,
+            cert_fingerprints: Vec::new(),
+            mount_home: None,
+            arch: None,
+        };
+        assert_eq!(ec.active_image(), "/layered.sif");
+    }
+
+    #[test]
+    fn active_image_apptainer_falls_back_to_base_sif() {
+        let ec = EnvironmentConfig {
+            schema_version: crate::types::CURRENT_ENV_SCHEMA,
+            name: "test".to_string(),
+            base_image: "ghcr.io/morloc-project/morloc/morloc-full:0.85.0".to_string(),
+            original_image: None,
+            dockerfile: None,
+            content_hash: None,
+            built_image: None,
+            singularity_def: None,
+            def_content_hash: None,
+            base_sif: Some("/base.sif".to_string()),
+            layered_sif: None,
+            backend: Backend::Container(ContainerEngine::Apptainer),
+            shm_size: "512m".to_string(),
+            morloc_version: None,
+            system_packages: Vec::new(),
+            conda_packages: Vec::new(),
+            dev: None,
+            local_runtime: None,
+            cert_bundle: None,
+            cert_fingerprints: Vec::new(),
+            mount_home: None,
+            arch: None,
+        };
+        assert_eq!(ec.active_image(), "/base.sif");
+    }
+
+    #[test]
+    fn env_config_local_runtime_block_round_trips() {
+        let ec = EnvironmentConfig::new_backend(
+            "lr".to_string(),
+            Backend::Native,
+            String::new(),
+            None,
+            Some(Version::new(0, 98, 3)),
+            Vec::new(),
+            Vec::new(),
+        )
+        .with_local_runtime(LocalRuntimeConfig {
+            source: "/home/z/morloc-local-runtime".to_string(),
+        });
+        assert!(ec.is_local_runtime());
+        assert!(!ec.is_dev());
+        let yaml = serde_yaml::to_string(&ec).unwrap();
+        let back: EnvironmentConfig = serde_yaml::from_str(&yaml).unwrap();
+        assert!(back.is_local_runtime());
+        assert_eq!(back.local_runtime.unwrap().source, "/home/z/morloc-local-runtime");
+        // A non-local env omits the block entirely (skip_serializing_if).
+        let plain = EnvironmentConfig::new_backend(
+            "rel".to_string(),
+            Backend::Native,
+            String::new(),
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+        );
+        assert!(!plain.is_local_runtime());
+        assert!(!serde_yaml::to_string(&plain).unwrap().contains("local_runtime:"));
     }
 }

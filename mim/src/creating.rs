@@ -253,7 +253,7 @@ impl NewEnvGuard {
             pid: std::process::id(),
             engine,
             image: oci.map(|_| crate::environment::env_image_tag(scope, name)),
-            volume: oci.map(|_| crate::serve::prefix_volume(&cfg::env_data_dir(scope, name))),
+            volume: oci.map(|_| crate::paths::prefix_volume(&cfg::env_data_dir(scope, name))),
         };
         let path = marker_path(scope, name);
         let Some(mut lock) = try_lock(&path, true)? else {
@@ -459,7 +459,7 @@ pub(crate) mod tests {
         let marker: Marker =
             serde_json::from_str(&fs::read_to_string(marker_path(Scope::Local, "e")).unwrap()).unwrap();
         let tag = crate::environment::env_image_tag(Scope::Local, "e");
-        let volume = crate::serve::prefix_volume(&cfg::env_data_dir(Scope::Local, "e"));
+        let volume = crate::paths::prefix_volume(&cfg::env_data_dir(Scope::Local, "e"));
         assert_eq!(
             engine_objects(Some(&marker)),
             vec![

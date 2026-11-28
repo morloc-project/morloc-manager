@@ -1,3 +1,8 @@
+//! Serving an environment: launching the server, finding it, its logs.
+
+pub mod leader;
+pub mod plan;
+
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -9,10 +14,10 @@ use crate::container::{
     exit_code_to_int, RunConfig,
 };
 use crate::arch::Arch;
+use crate::paths::{CONTAINER_MORLOC_HOME, CONTAINER_MORLOC_STATE, home_mount, container_path, oci_base_env};
 use crate::error::{ManagerError, Result};
 use crate::types::*;
 
-use sha2::Digest;
 
 /// Serve an environment by bind-mounting its data directory into the container.
 pub fn serve_environment(
@@ -399,7 +404,7 @@ fn serve_run_config(
     cfg.publish_host = publish_host.map(str::to_string);
     cfg.network = network.map(str::to_string);
     let mh = CONTAINER_MORLOC_HOME;
-    let (binds, volumes) = crate::base_mounts(data_dir);
+    let (binds, volumes) = crate::paths::base_mounts(data_dir);
     // RUN-1: a server runs as container root under rootless docker, so it
     // holds no capability.
     cfg.hardened = true;
@@ -524,236 +529,6 @@ pub(crate) fn program_help_config(
 }
 
 // ======================================================================
-// Container constants
-// ======================================================================
-
-/// In-container MORLOC_HOME: the runtime prefix (bin/lib/include) that
-/// `morloc init` builds into the host's `<data>/runtime`, bind-mounted here
-/// apart from the state mount so neither shadows the other.
-pub const CONTAINER_MORLOC_HOME: &str = "/opt/morloc";
-
-/// In-container MORLOC_STATE: the mutable state root (exe/, fdb/, installed
-/// modules, logs), bind-mounted from the host env's data dir.
-pub const CONTAINER_MORLOC_STATE: &str = "/opt/morloc-state";
-
-/// In-container HOME for docker/podman: an env-owned, base-independent home so
-/// the identity is the same regardless of the base image's /etc/passwd. It is an
-/// in-image symlink to the mounted, writable env home under MORLOC_STATE
-/// (`/opt/morloc-state/home`), where dotfiles land. Apptainer keeps the host
-/// $HOME and does not use this.
-pub const CONTAINER_HOME: &str = "/home/morloc";
-
-/// Bind mount for a host-mounted `$HOME` (`EnvironmentConfig::mount_home`), or
-/// no mount when the environment owns its home. The target is the state-relative
-/// home (`<state>/home`), NOT `CONTAINER_HOME`: the latter is an image-baked
-/// symlink to the former, so binding the resolved target keeps the mount
-/// independent of how an engine treats a symlinked mount point. It nests inside
-/// the state mount, which docker and podman both apply in destination order.
-///
-/// Errors (rather than mounting) when the recorded directory has gone: docker
-/// and podman silently CREATE a missing bind source as a root-owned empty
-/// directory, which would hand the user an empty, unwritable home in place of
-/// the one they persisted.
-pub fn home_mount(mount_home: Option<&str>) -> Result<Vec<(String, String)>> {
-    let Some(src) = mount_home else {
-        return Ok(Vec::new());
-    };
-    if !std::path::Path::new(src).is_dir() {
-        return Err(ManagerError::EnvError(format!(
-            "the environment's host home '{src}' is missing. Restore that directory, \
-             or drop the mount with `mim modify --env <env> --no-mount-home`."
-        )));
-    }
-    Ok(vec![(
-        src.to_string(),
-        format!("{CONTAINER_MORLOC_STATE}/home"),
-    )])
-}
-
-/// Fixed in-container mount point + working directory for the host cwd on the
-/// run/shell/capture paths. A constant (not the literal host path) so the work
-/// dir is deterministic regardless of the host user or path: no host-named tree
-/// appears under `/`, and it cannot collide with CONTAINER_HOME when the host
-/// user happens to be named `morloc`. Safe now that pool artifacts are
-/// path-independent (they resolve relative to the manifest, not a baked cwd).
-/// Matches the image WORKDIR.
-pub const CONTAINER_WORK: &str = "/work";
-
-/// Fixed in-image path to the `libnss_wrapper.so` interposer. The Dockerfile
-/// symlinks the apt-installed library (whose real path is arch-dependent) here,
-/// so the entrypoint can LD_PRELOAD a stable, single-quote-free path. Used to
-/// synthesize a passwd/group entry for the host UID under `--userns=keep-id`,
-/// which otherwise has no /etc/passwd entry.
-pub const CONTAINER_NSS_WRAPPER_LIB: &str = "/usr/local/lib/morloc-nss-wrapper.so";
-
-/// Fixed path of the `libnss-extrausers` identity file (the module reads this
-/// exact location; it is not configurable). Dev images point `nsswitch.conf` at
-/// the `extrausers` NSS source and the entrypoint writes the host UID's
-/// passwd/group entry here. Unlike nss_wrapper (an `LD_PRELOAD` interposer that
-/// the loader strips from setuid binaries), extrausers is a real NSS module, so
-/// setuid `sudo` resolves the entry -- which passwordless `sudo` in the dev
-/// container requires. The file is world-writable so the (non-root, host-UID)
-/// entrypoint can append to it.
-pub const CONTAINER_EXTRAUSERS_DIR: &str = "/var/lib/extrausers";
-
-/// System PATH tail appended after the morloc + toolchain dirs for every
-/// in-container invocation (run, serve, apptainer).
-pub const CONTAINER_PATH_TAIL: &str =
-    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-
-/// Where the morloc compiler + the Rust source are COPYed in the
-/// requirement-derived image (see dockerfile.rs). Must be on PATH so the
-/// `morloc` compiler resolves at build/run time. (morloc-nexus is NOT here: it
-/// is built from source by `morloc init` into `$MORLOC_HOME/bin`.)
-pub const CONTAINER_RUNTIME_BIN: &str = "/opt/morloc-runtime";
-
-/// The pixi-solved conda environment's bin inside the image (WORKDIR `/env`,
-/// pixi's default environment). Provides the language toolchain (python, R,
-/// ...); PATH is the load-bearing part of pixi activation.
-pub const CONTAINER_PIXI_ENV_BIN: &str = "/env/.pixi/envs/default/bin";
-
-/// The pixi PROJECT dir inside the image (holds `pixi.toml`/`pixi.lock` and the
-/// solved prefix). Distinct from the state root, so the in-env agent is told
-/// this location explicitly (MORLOC_PIXI_DIR) rather than deriving it.
-pub const CONTAINER_PIXI_DIR: &str = "/env";
-
-/// The pixi binary inside the image (PIXI_HOME=/opt/pixi; not on the run PATH).
-pub const CONTAINER_PIXI_BIN: &str = "/opt/pixi/bin/pixi";
-
-/// In-container mount point for the conda package cache, pointed at by
-/// `PIXI_CACHE_DIR` and backed by [`PIXI_CACHE_VOLUME`].
-///
-/// It is deliberately not under the state mount. Package payloads are unpacked
-/// here byte for byte, case-colliding names included, and then copied into the
-/// prefix; on a host share that folds letter case one file of every such pair is
-/// lost during unpacking, and the copy into the prefix then fails on a source
-/// that is no longer there.
-pub const CONTAINER_PIXI_CACHE: &str = "/opt/morloc-pixi-cache";
-
-/// The engine volume backing [`CONTAINER_PIXI_CACHE`]. Conda packages are
-/// content-addressed, so one cache serves every environment on the machine; it
-/// is not per-environment and removing an environment does not remove it.
-pub const PIXI_CACHE_VOLUME: &str = "morloc-pixi-cache";
-
-/// The engine volume holding an environment's solved conda prefix, mounted over
-/// `<CONTAINER_PIXI_DIR>/.pixi`.
-///
-/// Only the prefix moves off the host. `pixi.toml` and `pixi.lock` stay on the
-/// bind mount beside it, because the host solves the environment (with the
-/// host's CA bundle) and reads the lock back; the prefix itself is a Linux tree
-/// that only in-container processes ever execute.
-///
-/// The name carries the environment's directory name so `volume ls` is readable,
-/// plus a digest of its full path so two environments cannot share a volume --
-/// environment names may contain characters a volume name may not, and are
-/// unique only within a scope.
-pub fn prefix_volume(env_dir: &Path) -> String {
-    let path = env_dir.to_string_lossy();
-    let readable: String = env_dir
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' })
-        .collect();
-    format!("morloc-env-{readable}-{:.8x}-pixi", sha2::Sha256::digest(path.as_bytes()))
-}
-
-/// Dev environments only: the ghcup bin dir baked into the dev image
-/// (`GHCUP_INSTALL_BASE_PREFIX=/opt`), holding `ghcup`/`stack`. Placed on the run
-/// PATH so an interactive dev shell can build the compiler, not just run it. On a
-/// release image the dir is absent, so the PATH entry is a harmless no-op.
-pub const CONTAINER_GHCUP_BIN: &str = "/opt/.ghcup/bin";
-
-/// The shell lines that activate the mounted conda toolchain for a container
-/// process: set CONDA_PREFIX and run pixi's shell-hook, which also sources the
-/// conda activate.d scripts that export the $CC/$AR the pool builds require.
-/// When the hook fails or does not source them, the scripts are sourced
-/// directly, never both: a second pass would make each variable's backup its
-/// first value. Shared by the image
-/// ENTRYPOINT and the env-materialize step so the two cannot drift.
-pub fn conda_activate_lines() -> [String; 2] {
-    [
-        container_prefix_export(),
-        format!(
-            "_morloc_hook=\"$({CONTAINER_PIXI_BIN} shell-hook --manifest-path {CONTAINER_PIXI_DIR}/pixi.toml --shell bash 2>/dev/null)\" || _morloc_hook=; eval \"$_morloc_hook\" || true; case \"$_morloc_hook\" in *{activate_d}*) ;; *) {loop} ;; esac; unset _morloc_hook",
-            activate_d = morloc_deps::pixi::ACTIVATE_D,
-            loop = activate_d_loop(),
-        ),
-    ]
-}
-
-fn container_prefix_export() -> String {
-    format!("export CONDA_PREFIX={CONTAINER_PIXI_DIR}/.pixi/envs/default")
-}
-
-fn activate_d_loop() -> String {
-    format!(
-        "for f in \"$CONDA_PREFIX/{}\"*.sh; do [ -r \"$f\" ] && . \"$f\"; done",
-        morloc_deps::pixi::ACTIVATE_D
-    )
-}
-
-/// Activation for an image with no pixi: the prefix, and whatever
-/// `activate.d` scripts survived the cut. PATH is baked by the image.
-pub fn slim_activate_lines() -> [String; 2] {
-    [container_prefix_export(), activate_d_loop()]
-}
-
-/// The in-container PATH for a requirement-derived image: installed program
-/// launchers + shims + the init-built morloc-nexus (`$MORLOC_HOME/bin`), the
-/// morloc compiler, the pixi toolchain, then the system tail. Single source of
-/// truth for every in-container PATH.
-pub fn container_path(mh: &str) -> String {
-    // CONTAINER_GHCUP_BIN exists only in a dev image (a harmless no-op otherwise),
-    // so an interactive dev shell has `stack`/`ghc` on PATH.
-    format!("{mh}/bin:{CONTAINER_RUNTIME_BIN}:{CONTAINER_PIXI_ENV_BIN}:{CONTAINER_GHCUP_BIN}:{CONTAINER_PATH_TAIL}")
-}
-
-/// Base env for a docker/podman in-container process. MORLOC_HOME is the baked
-/// runtime prefix; MORLOC_STATE is the mounted, writable state root; HOME is the
-/// env-owned CONTAINER_HOME (an in-image symlink to the mounted env home under
-/// state), so pool daemons/tools have a writable home. `morloc-nexus` finds
-/// `libmorloc.so` via its own baked `bin/../lib` RUNPATH (the runtime is no
-/// longer shadowed), so no `LD_LIBRARY_PATH` override is needed. Callers extend
-/// this with phase-specific vars (CARGO_HOME/MORLOC_BIN_LINK_DIR, user_env).
-/// Apptainer mounts the host $HOME and uses its own env, so it does not use this.
-pub fn oci_base_env(mh: &str) -> Vec<(String, String)> {
-    vec![
-        ("MORLOC_HOME".to_string(), mh.to_string()),
-        ("MORLOC_STATE".to_string(), CONTAINER_MORLOC_STATE.to_string()),
-        ("HOME".to_string(), CONTAINER_HOME.to_string()),
-        ("PATH".to_string(), container_path(mh)),
-        // Off the state mount: see CONTAINER_PIXI_CACHE.
-        ("PIXI_CACHE_DIR".to_string(), CONTAINER_PIXI_CACHE.to_string()),
-        // A UTF-8 locale (C.UTF-8 is built into the base image's glibc) so the
-        // compiler and programs can emit non-ASCII to stdout; under the default C
-        // locale that fails with "commitBuffer: invalid argument".
-        ("LANG".to_string(), "C.UTF-8".to_string()),
-        ("LC_ALL".to_string(), "C.UTF-8".to_string()),
-    ]
-}
-
-/// The OCI managed-environment markers appended for an in-container `morloc make`:
-/// the `MORLOC_ENV` gate the compiler's dependency callback checks; the build hook
-/// (`MORLOC_BUILD_HOOK` = the staged mim agent, run as `mim sync ...`) and
-/// `MORLOC_BIN` (the staged compiler) it needs to provision, both under
-/// `CONTAINER_RUNTIME_BIN`; plus the baked pixi location (`/env`, distinct from the
-/// state root). Shared so `mim info` reports exactly the markers a run
-/// exports.
-pub fn oci_managed_markers() -> Vec<(String, String)> {
-    vec![
-        ("MORLOC_ENV".to_string(), "container".to_string()),
-        // DEP-11: the environment's store, mounted from its data dir.
-        ("MORLOC_ENV_STORE".to_string(), CONTAINER_MORLOC_STATE.to_string()),
-        ("MORLOC_BUILD_HOOK".to_string(), format!("{CONTAINER_RUNTIME_BIN}/mim")),
-        ("MORLOC_BIN".to_string(), format!("{CONTAINER_RUNTIME_BIN}/morloc")),
-        ("MORLOC_PIXI".to_string(), CONTAINER_PIXI_BIN.to_string()),
-        ("MORLOC_PIXI_DIR".to_string(), CONTAINER_PIXI_DIR.to_string()),
-    ]
-}
-
-// ======================================================================
 // Apptainer instance backend
 // ======================================================================
 
@@ -807,7 +582,7 @@ fn serve_apptainer_instance(
     // The same three-way mount the OCI path uses. Apptainer has no volumes, so
     // the conda prefix comes straight from the host dir under `<env>/pixi`, which
     // is where it lives on the Linux-only filesystems Apptainer runs on.
-    let (binds, _volumes) = crate::base_mounts(data_dir);
+    let (binds, _volumes) = crate::paths::base_mounts(data_dir);
     for (src, dest) in binds {
         argv.push("--bind".to_string());
         argv.push(format!("{src}:{dest}"));
@@ -1030,6 +805,7 @@ pub fn dump_err_files(logs_dir: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    
 
     #[test]
     fn a_serve_container_is_named_after_the_sudo_invoker() {
@@ -1041,15 +817,6 @@ mod tests {
         assert_eq!(serve_user_from(None, some("DOMAIN\\j doe")), "DOMAIN_j_doe");
     }
     use super::*;
-
-    #[test]
-    fn missing_host_home_advises_no_mount_home() {
-        let tmp = tempfile::tempdir().unwrap();
-        let gone = tmp.path().join("vanished").to_string_lossy().into_owned();
-        let err = home_mount(Some(&gone)).unwrap_err().to_string();
-        assert!(err.contains("--no-mount-home"), "{err}");
-        assert!(!err.contains("--mount-home none"), "{err}");
-    }
 
     /// Every bind in a served container is a host directory the run path also
     /// mounts, and on an SELinux host each is readable only once relabelled.
@@ -1146,34 +913,6 @@ mod tests {
         assert!(!cfg.extra_flags.iter().any(|f| f == "--entrypoint"), "{:?}", cfg.extra_flags);
     }
 
-    #[test]
-    fn prefix_volume_names_are_engine_legal_and_readable() {
-        let name = prefix_volume(Path::new("/home/z/.local/share/morloc/environments/latest"));
-        assert!(name.starts_with("morloc-env-latest-"), "{name}");
-        assert!(name.ends_with("-pixi"), "{name}");
-        // docker/podman accept [a-zA-Z0-9][a-zA-Z0-9_.-]*
-        let mut chars = name.chars();
-        assert!(chars.next().unwrap().is_ascii_alphanumeric());
-        assert!(chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-'));
-    }
-
-    #[test]
-    fn prefix_volume_is_stable_and_per_environment() {
-        let a = Path::new("/data/environments/latest");
-        let b = Path::new("/data/other-scope/environments/latest");
-        assert_eq!(prefix_volume(a), prefix_volume(a));
-        // Same directory name under a different root: the digest keeps the two
-        // environments from sharing one prefix.
-        assert_ne!(prefix_volume(a), prefix_volume(b));
-    }
-
-    #[test]
-    fn a_volume_name_survives_a_data_dir_a_volume_may_not_hold() {
-        // The data dir path, unlike the environment name, may hold anything.
-        let name = prefix_volume(Path::new("/home/ni\u{f1}o/data/environments/pruebas"));
-        assert!(name.is_ascii(), "{name}");
-    }
-
     // A previous whole-output `.trim()` stripped the trailing tab from the last
     // `ps` line, so the last host-network container (empty Ports) split into two
     // fields and was dropped by a `parts.len() >= 3` guard. Both containers here
@@ -1189,4 +928,5 @@ mod tests {
         assert_eq!(got[1].status, "Up 22 minutes");
         assert_eq!(got[1].ports, "-"); // empty Ports rendered as "-"
     }
+
 }

@@ -404,10 +404,10 @@ fn run_with_activation(
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let force_path = crate::activation_path(&activation);
-        let mut cmd = crate::native_command(fhs.as_deref(), &program, &args, &cwd, force_path);
+        let force_path = crate::runner::native::activation_path(&activation);
+        let mut cmd = crate::runner::native::native_command(fhs.as_deref(), &program, &args, &cwd, force_path);
         cmd.stdin(std::process::Stdio::null());
-        crate::apply_activation(&mut cmd, &activation);
+        crate::runner::native::apply_activation(&mut cmd, &activation);
         let _ = tx.send(cmd.output());
     });
     match rx.recv_timeout(CMD_TIMEOUT) {
@@ -499,7 +499,7 @@ fn check_activation_toolchain(c: &mut Counts, rt: &NativeRuntime) {
 
 /// Pixi presence: locatable without provisioning (never triggers a download).
 fn check_pixi_present(c: &mut Counts, scope: Scope) {
-    match crate::locate_pixi(scope) {
+    match crate::runner::native::locate_pixi(scope) {
         Some(p) => c.pass(&format!("pixi present ({})", p.display())),
         None => c.warn(
             "pixi not found (MORLOC_PIXI unset and none provisioned) -- dependency solves must provision it",
@@ -738,14 +738,14 @@ pub(crate) fn probe_extras_container(
     }
     let image = ec.active_image();
     let pixi_dir = data_dir.join("pixi");
-    let container_prefix = format!("{}/.pixi/envs/default", crate::serve::CONTAINER_PIXI_DIR);
+    let container_prefix = format!("{}/.pixi/envs/default", crate::paths::CONTAINER_PIXI_DIR);
     let bind_mounts = vec![(
         pixi_dir.to_string_lossy().to_string(),
-        crate::serve::CONTAINER_PIXI_DIR.to_string(),
+        crate::paths::CONTAINER_PIXI_DIR.to_string(),
     )];
     let volumes = vec![(
-        crate::serve::prefix_volume(data_dir),
-        format!("{}/.pixi", crate::serve::CONTAINER_PIXI_DIR),
+        crate::paths::prefix_volume(data_dir),
+        format!("{}/.pixi", crate::paths::CONTAINER_PIXI_DIR),
     )];
     let suffix = crate::selinux::volume_suffix(crate::selinux::detect_selinux());
     let platform = ec.oci_arch().ok().flatten();
@@ -1477,11 +1477,11 @@ fn check_programs_deep(
     data_dir: &Path,
 ) {
     let image = ec.active_image();
-    let state = crate::serve::CONTAINER_MORLOC_STATE;
+    let state = crate::paths::CONTAINER_MORLOC_STATE;
     // The same mounts, env and entrypoint every other container process in the
     // environment gets. The runtime and the toolchain are mounts, not image
     // layers, so a smoke test without them has no nexus to run.
-    let (bind_mounts, volumes) = crate::base_mounts(&data_dir.to_string_lossy());
+    let (bind_mounts, volumes) = crate::paths::base_mounts(&data_dir.to_string_lossy());
     let suffix = crate::selinux::volume_suffix(crate::selinux::detect_selinux());
     let platform = ec.oci_arch().ok().flatten();
     let run = |command: Vec<String>| {
@@ -1542,7 +1542,7 @@ fn check_programs_deep(
         println!("Running smoke tests for {} programs...", programs.len());
     }
     for prog in &programs {
-        let exe_path = format!("{}/bin/{}", crate::serve::CONTAINER_MORLOC_HOME, prog.name);
+        let exe_path = format!("{}/bin/{}", crate::paths::CONTAINER_MORLOC_HOME, prog.name);
         let (status, _, stderr) = match run(vec![exe_path, "--help".to_string()]) {
             Ok(out) => out,
             Err(e) => {
