@@ -1,0 +1,161 @@
+$ mim info n
+exit: 0
+--- stdout
+Name:      n
+Scope:     local
+Default:   no
+Backend:   native
+Status:    not materialized (run `update`)
+
+Folders (host):
+  Data dir:     $HOME/data/morloc/environments/n
+  Runtime:      $HOME/data/morloc/environments/n  (shared with state)
+  Pixi:         $HOME/data/morloc/environments/n/pixi
+  Requirements: $HOME/data/morloc/environments/n/requirements
+  Cache:        $HOME/data/morloc/environments/n/cache
+  Config:       $HOME/config/morloc/environments/n/env.yaml
+
+Environment (exported into run/serve):
+  MORLOC_HOME=$HOME/data/morloc/environments/n
+  MORLOC_ENV=n
+  MORLOC_ENV_STORE=$HOME/data/morloc/environments/n
+  MORLOC_BUILD_HOOK=$MIM
+  MORLOC_BIN=morloc
+  MORLOC_STRICT_CONDA=1
+
+Dependencies (locked):
+  not solved yet (run `update`)
+--- stderr
+
+$ mim --json info n
+exit: 0
+--- stdout
+{
+  "name": "n",
+  "scope": "local",
+  "is_default": false,
+  "backend": "native",
+  "materialized": false,
+  "folders": {
+    "data_dir": "$HOME/data/morloc/environments/n",
+    "runtime": "$HOME/data/morloc/environments/n",
+    "pixi": "$HOME/data/morloc/environments/n/pixi",
+    "requirements": "$HOME/data/morloc/environments/n/requirements",
+    "cache": "$HOME/data/morloc/environments/n/cache",
+    "config": "$HOME/config/morloc/environments/n/env.yaml"
+  },
+  "environment": {
+    "MORLOC_BIN": "morloc",
+    "MORLOC_BUILD_HOOK": "$MIM",
+    "MORLOC_ENV": "n",
+    "MORLOC_ENV_STORE": "$HOME/data/morloc/environments/n",
+    "MORLOC_HOME": "$HOME/data/morloc/environments/n",
+    "MORLOC_STRICT_CONDA": "1"
+  },
+  "dependencies": {
+    "languages": [],
+    "pinned": [],
+    "installed": [],
+    "packages": []
+  }
+}
+--- stderr
+
+$ mim info c
+exit: 0
+--- stdout
+Name:      c
+Scope:     local
+Default:   no
+Backend:   podman
+Arch:      $ARCH  (native)
+Morloc:    0.98.1
+Status:    not materialized (run `update`)
+
+Folders (host):
+  Data dir:     $HOME/data/morloc/environments/c
+  Runtime:      $HOME/data/morloc/environments/c/runtime
+  Pixi:         $HOME/data/morloc/environments/c/pixi
+  Requirements: $HOME/data/morloc/environments/c/requirements
+  Cache:        $HOME/data/morloc/environments/c/cache
+  Home:         $HOME/data/morloc/environments/c/home  (shell $HOME; drop dotfiles here)
+  Config:       $HOME/config/morloc/environments/c/env.yaml
+
+Environment (exported into run/serve):
+  MORLOC_HOME=/opt/morloc
+  MORLOC_STATE=/opt/morloc-state
+  HOME=/home/morloc
+  MORLOC_ENV=container
+  MORLOC_ENV_STORE=/opt/morloc-state
+  MORLOC_BUILD_HOOK=/opt/morloc-runtime/mim
+  MORLOC_BIN=/opt/morloc-runtime/morloc
+  MORLOC_PIXI=/opt/pixi/bin/pixi
+  MORLOC_PIXI_DIR=/env
+
+Dependencies (locked):
+  not solved yet (run `update`)
+
+Container:
+  Base image:   docker.io/library/ubuntu:24.04
+  SHM size:     2g
+  Dockerfile:   none
+  Flags:        none (`mim modify --flagfile <file>` to add)
+--- stderr
+
+$ mim --json info c
+exit: 0
+--- stdout
+{
+  "name": "c",
+  "scope": "local",
+  "is_default": false,
+  "backend": "podman",
+  "arch": "$ARCH",
+  "morloc_version": "0.98.1",
+  "materialized": false,
+  "folders": {
+    "data_dir": "$HOME/data/morloc/environments/c",
+    "runtime": "$HOME/data/morloc/environments/c/runtime",
+    "pixi": "$HOME/data/morloc/environments/c/pixi",
+    "requirements": "$HOME/data/morloc/environments/c/requirements",
+    "cache": "$HOME/data/morloc/environments/c/cache",
+    "home": "$HOME/data/morloc/environments/c/home",
+    "config": "$HOME/config/morloc/environments/c/env.yaml"
+  },
+  "environment": {
+    "HOME": "/home/morloc",
+    "MORLOC_BIN": "/opt/morloc-runtime/morloc",
+    "MORLOC_BUILD_HOOK": "/opt/morloc-runtime/mim",
+    "MORLOC_ENV": "container",
+    "MORLOC_ENV_STORE": "/opt/morloc-state",
+    "MORLOC_HOME": "/opt/morloc",
+    "MORLOC_PIXI": "/opt/pixi/bin/pixi",
+    "MORLOC_PIXI_DIR": "/env",
+    "MORLOC_STATE": "/opt/morloc-state"
+  },
+  "dependencies": {
+    "languages": [],
+    "pinned": [],
+    "installed": [],
+    "packages": []
+  },
+  "container": {
+    "base_image": "docker.io/library/ubuntu:24.04",
+    "shm_size": "2g",
+    "flags": {}
+  }
+}
+--- stderr
+
+$ mim info c --packages
+exit: 0
+--- stdout
+No packages: environment not solved yet (run `update`).
+--- stderr
+
+$ mim --json info c --packages
+exit: 0
+--- stdout
+[]
+--- stderr
+

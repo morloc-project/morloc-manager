@@ -112,3 +112,47 @@ fn a_failing_doctor_prints_its_report_and_nothing_more() {
     assert!(stdout.contains("errors"), "{stdout}");
     assert_eq!(stderr, "", "the summary line already says how many checks failed");
 }
+
+/// Two unbuilt environments, a native `n` and a podman `c`.
+fn info_fixtures(home: &std::path::Path) {
+    for (name, yaml) in [
+        ("n", "name: n\nengine: native\nbase_image: none\n"),
+        ("c", "name: c\nengine: podman\nbase_image: docker.io/library/ubuntu:24.04\nmorloc_version: 0.98.1\n"),
+    ] {
+        let dir = home.join("config/morloc/environments").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("env.yaml"), yaml).unwrap();
+        std::fs::create_dir_all(home.join("data/morloc/environments").join(name)).unwrap();
+    }
+}
+
+/// `mim info` of each kind of environment, as text and as JSON. What depends
+/// on the machine running the test is masked: its architecture and the path
+/// of this binary. The overview, which reads the system scope, is not here.
+#[test]
+fn info_output_is_unchanged() {
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        a => a,
+    };
+    let exe = env!("CARGO_BIN_EXE_mim");
+    let cases: &[&[&str]] = &[
+        &["info", "n"],
+        &["--json", "info", "n"],
+        &["info", "c"],
+        &["--json", "info", "c"],
+        &["info", "c", "--packages"],
+        &["--json", "info", "c", "--packages"],
+    ];
+    let mut out = String::new();
+    for args in cases {
+        let (code, stdout, stderr) = run_with(args, info_fixtures);
+        let masked: String = stdout
+            .replace(exe, "$MIM")
+            .lines()
+            .map(|l| format!("{}\n", l.replace(arch, "$ARCH")))
+            .collect();
+        out.push_str(&format!("$ mim {}\nexit: {code}\n--- stdout\n{masked}--- stderr\n{stderr}\n", args.join(" ")));
+    }
+    testsupport::golden("cli/info.txt", &out);
+}
