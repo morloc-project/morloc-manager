@@ -53,7 +53,7 @@ only the defaults that named it.
 
 ### ENV-6 A failed change leaves the environment as it was
 Intent: proposed
-Code: deviates F5
+Code: deviates F5, F158, F159
 
 `new`, `update`, `modify` and `install` either complete or leave the
 environment's configuration, requirements and solved toolchain as they were
@@ -71,7 +71,7 @@ fails.
 
 ### ENV-8 Commands that change one environment are serialized
 Intent: proposed
-Code: deviates F3, F24
+Code: deviates F3, F24, F157
 
 Two mim commands that change the same environment (its configuration, its
 requirements, its toolchain, its image) never interleave; the second waits.
