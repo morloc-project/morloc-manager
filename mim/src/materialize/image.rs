@@ -23,7 +23,6 @@ use crate::materialize::with_one_shot;
 use crate::requirements::check_runtime_bindings;
 use crate::materialize::store::record_abi_lock_or_warn;
 use crate::materialize::is_populated;
-use crate::envagent;
 use crate::selinux::volume_suffix;
 use crate::selinux::detect_selinux;
 use crate::requirements::script_provisioned_langs;
@@ -407,8 +406,9 @@ fn materialize_container_env(
         // (never a stray host python/R) so they are ABI-coherent with the env's
         // interpreter and a build failure aborts loudly.
         script.push_str(&format!(
-            "\nexport {}=1\nmorloc init -f\n",
-            envagent::ENV_STRICT_CONDA
+            "\nexport {}={}\nmorloc init -f\n",
+            crate::envvars::STRICT_CONDA,
+            crate::envvars::ON
         ));
         if check_bindings {
             script.push_str(&format!(

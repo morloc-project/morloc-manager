@@ -1,13 +1,11 @@
 //! What `mim info` reports about an environment.
 
 use crate::config as cfg;
-use crate::envagent;
 use crate::environment;
 use crate::envstore;
-use crate::paths;
 use crate::pixi;
 use crate::provision;
-use crate::runner::native::{locate_pixi, managed_env_vars};
+use crate::runner::native::{locate_pixi, native_exports};
 use crate::types::{*};
 use crate::error::ManagerError;
 use crate::inputs::deposited_snapshot_names;
@@ -51,39 +49,25 @@ pub(crate) fn info_env_exports(
 ) -> Vec<(String, String)> {
     match engine {
         // Native: native_run_command exports MORLOC_HOME, the managed-env trio,
-        // MORLOC_STRICT_CONDA and (best-effort) MORLOC_PIXI. It does NOT export
+        // _MORLOC_STRICT_CONDA and (best-effort) _MORLOC_PIXI. It does NOT export
         // MORLOC_STATE (the nexus defaults that to MORLOC_HOME internally), so it
         // is not listed here.
         None => {
-            let mut v = vec![("MORLOC_HOME".to_string(), data_dir.display().to_string())];
-            let morloc_bin = cfg::read_native_runtime(scope, name)
-                .ok()
-                .and_then(|rt| rt.morloc_bin)
-                .unwrap_or_else(|| std::path::PathBuf::from("morloc"));
+            let runtime = cfg::read_native_runtime(scope, name).unwrap_or(NativeRuntime {
+                activation_env: Vec::new(),
+                manager_version: None,
+                morloc_bin: None,
+                fhs_wrapper: None,
+                stale_capture: false,
+            });
             // Without an agent `run` refuses to launch, so nothing is exported.
-            if let Ok(hook) = provision::mim_agent_for_host(scope) {
-                v.extend(managed_env_vars(name, data_dir, &morloc_bin, &hook));
+            match provision::mim_agent_for_host(scope) {
+                Ok(hook) => native_exports(name, data_dir, &runtime, &hook, locate_pixi(scope).as_deref()),
+                Err(_) => Vec::new(),
             }
-            v.push((envagent::ENV_STRICT_CONDA.to_string(), "1".to_string()));
-            if let Some(pixi) = locate_pixi(scope) {
-                v.push(("MORLOC_PIXI".to_string(), pixi.display().to_string()));
-            }
-            v
         }
-        Some(e) => {
-            let mut v = vec![
-                ("MORLOC_HOME".to_string(), paths::CONTAINER_MORLOC_HOME.to_string()),
-                ("MORLOC_STATE".to_string(), paths::CONTAINER_MORLOC_STATE.to_string()),
-            ];
-            if e.is_oci() {
-                v.push(("HOME".to_string(), paths::CONTAINER_HOME.to_string()));
-                v.extend(paths::oci_managed_markers());
-            } else {
-                // Apptainer mounts the host $HOME and sets none of the OCI-only vars.
-                v.push(("HOME".to_string(), "<host $HOME>".to_string()));
-            }
-            v
-        }
+        // Apptainer mounts the host $HOME.
+        Some(e) => crate::runner::launch::run_env(e, "<host $HOME>"),
     }
 }
 
@@ -752,11 +736,11 @@ mod tests {
             .map(|(k, _)| k)
             .collect();
         for k in [
-            "MORLOC_HOME",
-            "MORLOC_ENV",
-            "MORLOC_BUILD_HOOK",
-            "MORLOC_BIN",
-            "MORLOC_STRICT_CONDA",
+            crate::envvars::HOME,
+            crate::envvars::ENV,
+            crate::envvars::BUILD_HOOK,
+            crate::envvars::BIN,
+            crate::envvars::STRICT_CONDA,
         ] {
             assert!(keys.iter().any(|x| x == k), "{k} missing from {keys:?}");
         }

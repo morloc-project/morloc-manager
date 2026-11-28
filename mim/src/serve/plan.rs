@@ -361,7 +361,7 @@ fn ensure_program_installed(
 
 /// The variables the nexus reads its auth from. mim sets them from its own
 /// flags only (SERVE-4, SERVE-5).
-const SERVE_AUTH_VARS: [&str; 2] = ["MORLOC_MCP_TOKEN", "MORLOC_EVAL_ALLOW_NO_AUTH"];
+const SERVE_AUTH_VARS: [&str; 2] = [crate::envvars::MCP_TOKEN, crate::envvars::EVAL_AUTH];
 
 pub(crate) fn refuse_serve_auth_vars(user_env: &[(String, String)]) -> Result<()> {
     match user_env.iter().find(|(k, _)| SERVE_AUTH_VARS.contains(&k.as_str())) {
@@ -383,7 +383,7 @@ pub(crate) fn scrub_serve_auth(cmd: &mut Command) {
 /// Resolve the MCP bearer token: an explicit `--auth-token` wins, else the
 /// `MORLOC_MCP_TOKEN` environment variable (which keeps the token off argv).
 pub(crate) fn resolve_mcp_token(explicit: Option<String>) -> Option<String> {
-    explicit.or_else(|| std::env::var("MORLOC_MCP_TOKEN").ok().filter(|s| !s.is_empty()))
+    explicit.or_else(|| std::env::var(crate::envvars::MCP_TOKEN).ok().filter(|s| !s.is_empty()))
 }
 
 /// Pick a free host port for a serve: try `preferred`, then scan up to `range`

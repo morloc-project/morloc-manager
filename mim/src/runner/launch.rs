@@ -152,7 +152,7 @@ fn profile<'a>(target: &Target, purpose: Purpose<'a>) -> Result<Profile<'a>> {
             require_materialized(d, init || target.dev)?;
             let mut env = run_env(engine, home);
             if bridge.is_some() {
-                env.push(("MORLOC_BRIDGE_SOCKET".to_string(), BRIDGE_SOCK_IN_CONTAINER.to_string()));
+                env.push((crate::envvars::BRIDGE_SOCKET.to_string(), BRIDGE_SOCK_IN_CONTAINER.to_string()));
             }
             env.extend(user_env.iter().cloned());
             Profile {
@@ -199,7 +199,7 @@ fn profile<'a>(target: &Target, purpose: Purpose<'a>) -> Result<Profile<'a>> {
             let mut env = paths::oci_base_env(mh);
             // SERVE-6: the in-environment build hook refuses to provision into
             // a served environment.
-            env.push(("MORLOC_IMMUTABLE".to_string(), "1".to_string()));
+            env.push((crate::envvars::IMMUTABLE.to_string(), crate::envvars::ON.to_string()));
             env.extend(serve.user_env.iter().cloned());
             Profile {
                 mounts: Mounts { installation: true, work: None, bridge: None },
@@ -289,22 +289,22 @@ fn assemble(target: &Target, p: Profile) -> Result<RunConfig> {
 /// compiler links against. A dev environment gets no MORLOC_RUNTIME_DIR: its
 /// source tree is the developer's working copy, not a fixed mount. RUSTUP_HOME
 /// is left to the image, whose toolchain is read-only.
-fn run_env(engine: ContainerEngine, home: &str) -> Vec<(String, String)> {
+pub(crate) fn run_env(engine: ContainerEngine, home: &str) -> Vec<(String, String)> {
     let mh = CONTAINER_MORLOC_HOME;
     match engine {
         ContainerEngine::Apptainer => {
             let link_dir = format!("{home}/{MORLOC_BIN_LINK_REL}");
             vec![
                 ("HOME".to_string(), home.to_string()),
-                ("MORLOC_HOME".to_string(), mh.to_string()),
-                ("MORLOC_STATE".to_string(), CONTAINER_MORLOC_STATE.to_string()),
-                ("MORLOC_BIN_LINK_DIR".to_string(), link_dir.clone()),
+                (crate::envvars::HOME.to_string(), mh.to_string()),
+                (crate::envvars::STATE.to_string(), CONTAINER_MORLOC_STATE.to_string()),
+                (crate::envvars::BIN_LINK_DIR.to_string(), link_dir.clone()),
                 ("PATH".to_string(), format!("{link_dir}:{}", paths::container_path(mh))),
             ]
         }
         ContainerEngine::Docker | ContainerEngine::Podman => {
             let mut v = paths::oci_base_env(mh);
-            v.push(("MORLOC_BIN_LINK_DIR".to_string(), String::new()));
+            v.push((crate::envvars::BIN_LINK.to_string(), crate::envvars::OFF.to_string()));
             v.push(("CARGO_HOME".to_string(), format!("{CONTAINER_MORLOC_STATE}/.cargo")));
             v.extend(paths::oci_managed_markers());
             v

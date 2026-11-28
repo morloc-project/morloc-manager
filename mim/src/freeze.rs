@@ -653,7 +653,7 @@ fn sh_word(s: &str) -> String {
 /// operator's exposure decision, but it can see that eval runs expressions the
 /// caller writes rather than the functions the author exported, and that one
 /// call can rebuild a pool. An operator who wants it open sets
-/// MORLOC_EVAL_ALLOW_NO_AUTH.
+/// MORLOC_EVAL_AUTH=off.
 fn deploy_command(exposure: &ViewSet) -> Vec<String> {
     match spec_from_exposure(exposure) {
         Some(spec) => crate::serve::plan::build_router_command(

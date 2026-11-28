@@ -70,7 +70,7 @@ pub(crate) fn eval_against_serve(
     require_eval_served(env_name, port, rt)?;
     let port = resolve_eval_port(env_name, port, rt)?;
     let token = auth_token
-        .or_else(|| std::env::var("MORLOC_MCP_TOKEN").ok().filter(|s| !s.is_empty()));
+        .or_else(|| std::env::var(crate::envvars::MCP_TOKEN).ok().filter(|s| !s.is_empty()));
     if token.is_none() && rt.map(|r| r.token_required).unwrap_or(false) {
         return Err(ManagerError::EnvError(format!(
             "the serve for '{env_name}' requires a bearer token. Supply it with \
@@ -152,7 +152,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("requires a bearer token"), "{err}");
-        assert!(err.contains("MORLOC_MCP_TOKEN"), "{err}");
+        assert!(err.contains(crate::envvars::MCP_TOKEN), "{err}");
     }
 
     #[test]

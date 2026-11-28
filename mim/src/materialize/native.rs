@@ -9,7 +9,6 @@ use crate::types::*;
 use crate::runner::native::native_command;
 use crate::runner::native::activation_path;
 use crate::runner::native::apply_activation;
-use crate::envagent;
 use crate::provision;
 use crate::requirements::resolve_env_requirements;
 use crate::materialize::store::prime_requirements_store;
@@ -78,7 +77,7 @@ fn native_bindings_check_command(
     let args: Vec<std::ffi::OsString> = vec!["init".into(), "--check".into()];
     let mut cmd = native_command(fhs_wrapper, morloc_bin, &args, env_dir, activation_path(activation));
     apply_activation(&mut cmd, activation);
-    cmd.env("MORLOC_HOME", env_dir);
+    cmd.env(crate::envvars::HOME, env_dir);
     cmd
 }
 
@@ -98,18 +97,18 @@ fn native_init_command(
     }
     let mut cmd = native_command(fhs_wrapper, morloc_bin, &args, env_dir, activation_path(activation));
     apply_activation(&mut cmd, activation);
-    cmd.env("MORLOC_HOME", env_dir);
+    cmd.env(crate::envvars::HOME, env_dir);
     // Build shims in STRICT conda mode: select ONLY tools from the env's conda
     // prefix (never a stray host python/R on PATH), so a shim is ABI-coherent with
     // the env's interpreter, and a build failure aborts init loudly. The activation
     // sets CONDA_PREFIX, which strict mode requires.
-    cmd.env(envagent::ENV_STRICT_CONDA, "1");
+    cmd.env(crate::envvars::STRICT_CONDA, crate::envvars::ON);
     // init builds libmorloc.so + morloc-nexus from source with the env toolchain;
     // point it at the Rust workspace bundled in the provisioned runtime.
-    cmd.env("MORLOC_RUNTIME_DIR", provision::runtime_src_dir(runtime_dir));
+    cmd.env(crate::envvars::RUNTIME_DIR, provision::runtime_src_dir(runtime_dir));
     // PROV-5: link nothing into the user's own bin directory; the env's bin/
     // is on PATH in every run.
-    cmd.env("MORLOC_BIN_LINK_DIR", "");
+    cmd.env(crate::envvars::BIN_LINK, crate::envvars::OFF);
     cmd
 }
 
@@ -324,8 +323,8 @@ mod tests {
         let cmd = native_init_command(std::path::Path::new("morloc"), tmp.path(), tmp.path(), &[], None, false);
         let link = cmd
             .get_envs()
-            .find(|(k, _)| *k == "MORLOC_BIN_LINK_DIR")
+            .find(|(k, _)| *k == crate::envvars::BIN_LINK)
             .and_then(|(_, v)| v.map(|v| v.to_os_string()));
-        assert_eq!(link.as_deref(), Some(std::ffi::OsStr::new("")));
+        assert_eq!(link.as_deref(), Some(std::ffi::OsStr::new(crate::envvars::OFF)));
     }
 }

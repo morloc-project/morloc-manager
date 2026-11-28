@@ -182,7 +182,7 @@ pub const CONTAINER_PIXI_ENV_BIN: &str = "/env/.pixi/envs/default/bin";
 
 /// The pixi PROJECT dir inside the image (holds `pixi.toml`/`pixi.lock` and the
 /// solved prefix). Distinct from the state root, so the in-env agent is told
-/// this location explicitly (MORLOC_PIXI_DIR) rather than deriving it.
+/// this location explicitly (_MORLOC_PIXI_DIR) rather than deriving it.
 pub const CONTAINER_PIXI_DIR: &str = "/env";
 
 /// The pixi binary inside the image (PIXI_HOME=/opt/pixi; not on the run PATH).
@@ -250,12 +250,12 @@ pub fn container_path(mh: &str) -> String {
 /// state), so pool daemons/tools have a writable home. `morloc-nexus` finds
 /// `libmorloc.so` via its own baked `bin/../lib` RUNPATH (the runtime is no
 /// longer shadowed), so no `LD_LIBRARY_PATH` override is needed. Callers extend
-/// this with phase-specific vars (CARGO_HOME/MORLOC_BIN_LINK_DIR, user_env).
+/// this with phase-specific vars (CARGO_HOME/MORLOC_BIN_LINK, user_env).
 /// Apptainer mounts the host $HOME and uses its own env, so it does not use this.
 pub fn oci_base_env(mh: &str) -> Vec<(String, String)> {
     vec![
-        ("MORLOC_HOME".to_string(), mh.to_string()),
-        ("MORLOC_STATE".to_string(), CONTAINER_MORLOC_STATE.to_string()),
+        (crate::envvars::HOME.to_string(), mh.to_string()),
+        (crate::envvars::STATE.to_string(), CONTAINER_MORLOC_STATE.to_string()),
         ("HOME".to_string(), CONTAINER_HOME.to_string()),
         ("PATH".to_string(), container_path(mh)),
         // Off the state mount: see CONTAINER_PIXI_CACHE.
@@ -269,21 +269,22 @@ pub fn oci_base_env(mh: &str) -> Vec<(String, String)> {
 }
 
 /// The OCI managed-environment markers appended for an in-container `morloc make`:
-/// the `MORLOC_ENV` gate the compiler's dependency callback checks; the build hook
-/// (`MORLOC_BUILD_HOOK` = the staged mim agent, run as `mim sync ...`) and
-/// `MORLOC_BIN` (the staged compiler) it needs to provision, both under
+/// the `_MORLOC_ENV` gate the compiler's dependency callback checks; the build hook
+/// (`_MORLOC_BUILD_HOOK` = the staged mim agent, run as `mim sync ...`) and
+/// `_MORLOC_BIN` (the staged compiler) it needs to provision, both under
 /// `CONTAINER_RUNTIME_BIN`; plus the baked pixi location (`/env`, distinct from the
 /// state root). Shared so `mim info` reports exactly the markers a run
 /// exports.
 pub fn oci_managed_markers() -> Vec<(String, String)> {
     vec![
-        ("MORLOC_ENV".to_string(), "container".to_string()),
+        (crate::envvars::ENV.to_string(), "container".to_string()),
         // DEP-11: the environment's store, mounted from its data dir.
-        ("MORLOC_ENV_STORE".to_string(), CONTAINER_MORLOC_STATE.to_string()),
-        ("MORLOC_BUILD_HOOK".to_string(), format!("{CONTAINER_RUNTIME_BIN}/mim")),
-        ("MORLOC_BIN".to_string(), format!("{CONTAINER_RUNTIME_BIN}/morloc")),
-        ("MORLOC_PIXI".to_string(), CONTAINER_PIXI_BIN.to_string()),
-        ("MORLOC_PIXI_DIR".to_string(), CONTAINER_PIXI_DIR.to_string()),
+        (crate::envvars::ENV_STORE.to_string(), CONTAINER_MORLOC_STATE.to_string()),
+        (crate::envvars::BUILD_HOOK.to_string(), format!("{CONTAINER_RUNTIME_BIN}/mim")),
+        (crate::envvars::BIN.to_string(), format!("{CONTAINER_RUNTIME_BIN}/morloc")),
+        (crate::envvars::PIXI.to_string(), CONTAINER_PIXI_BIN.to_string()),
+        (crate::envvars::PIXI_DIR.to_string(), CONTAINER_PIXI_DIR.to_string()),
+        (crate::envvars::ENV_CONTRACT.to_string(), morloc_deps::version::ENV_MAJOR.to_string()),
     ]
 }
 

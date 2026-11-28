@@ -28,7 +28,7 @@ const DEFAULT_DEMOS_BASE: &str =
     "https://github.com/morloc-dungeon/dungeon-master/releases";
 
 fn demos_base() -> String {
-    std::env::var("MORLOC_DEMOS_BASE").unwrap_or_else(|_| DEFAULT_DEMOS_BASE.to_string())
+    crate::envvars::var(crate::envvars::DEMOS_BASE).unwrap_or_else(|| DEFAULT_DEMOS_BASE.to_string())
 }
 
 fn asset_url(base: &str, version: &str, asset: &str) -> String {

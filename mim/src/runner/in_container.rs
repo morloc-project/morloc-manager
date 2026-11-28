@@ -182,7 +182,7 @@ pub(crate) fn container_serve(
     let mut secret_env = Vec::new();
     if let Some(t) = plan.token {
         mcp_token = Some(t.clone());
-        secret_env.push(("MORLOC_MCP_TOKEN".to_string(), t));
+        secret_env.push((crate::envvars::MCP_TOKEN.to_string(), t));
     }
     let mut extra_flags = flag_source(env.scope, env_name, req.flagfile.as_deref())?
         .materialize(Phase::Start, engine);

@@ -264,7 +264,7 @@ pub(crate) fn shell_prompt_setup(
                 Vec::new(),
                 vec![
                     ("ZDOTDIR".to_string(), zdot.to_string_lossy().into_owned()),
-                    ("MORLOC_REAL_ZDOTDIR".to_string(), real),
+                    (crate::envvars::REAL_ZDOTDIR.to_string(), real),
                 ],
             )
         }),
@@ -403,7 +403,7 @@ mod tests {
             .env_clear()
             .env("HOME", &home)
             .env("ZDOTDIR", &zdot)
-            .env("MORLOC_REAL_ZDOTDIR", &home)
+            .env(crate::envvars::REAL_ZDOTDIR, &home)
             .env("CONDA_PREFIX", "/fake/prefix")
             .env("PATH", "/fake/prefix/bin:/usr/bin:/bin")
             .stdin(std::process::Stdio::null())

@@ -16,6 +16,7 @@ pub mod constraint;
 // versions), so unused-field warnings on those mirror types are expected.
 #[allow(dead_code)]
 pub mod envspec;
+pub mod envvars;
 pub mod envstore;
 pub mod error;
 #[allow(dead_code)]

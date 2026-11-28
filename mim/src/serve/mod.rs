@@ -623,9 +623,9 @@ fn apptainer_serve_argv(
     argv.push("--env".to_string());
     argv.push(format!("PATH={}", container_path(mh)));
     argv.push("--env".to_string());
-    argv.push(format!("MORLOC_HOME={mh}"));
+    argv.push(format!("{}={mh}", crate::envvars::HOME));
     argv.push("--env".to_string());
-    argv.push(format!("MORLOC_STATE={CONTAINER_MORLOC_STATE}"));
+    argv.push(format!("{}={CONTAINER_MORLOC_STATE}", crate::envvars::STATE));
     for (k, v) in user_env {
         argv.push("--env".to_string());
         argv.push(format!("{k}={v}"));
@@ -852,7 +852,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let d = data.path().to_string_lossy().to_string();
         let user = vec![("A".to_string(), "user".to_string())];
-        let secret = vec![("MORLOC_MCP_TOKEN".to_string(), "s3cret".to_string())];
+        let secret = vec![(crate::envvars::MCP_TOKEN.to_string(), "s3cret".to_string())];
         let flags: Vec<String> = ["-e", "A=flag"].iter().map(|s| s.to_string()).collect();
         let command: Vec<String> = ["morloc-nexus", "--router"].iter().map(|s| s.to_string()).collect();
         let mut out = String::new();
@@ -900,7 +900,7 @@ mod tests {
     fn a_served_containers_token_is_off_the_command_line() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().to_string_lossy().to_string();
-        let secret = vec![("MORLOC_MCP_TOKEN".to_string(), "tok-123".to_string())];
+        let secret = vec![(crate::envvars::MCP_TOKEN.to_string(), "tok-123".to_string())];
         let cmd = vec!["morloc-nexus".to_string()];
         let cfg = serve_run_config(
             ContainerEngine::Podman, "img", &data_dir, "n", &[(8080, 8080)], None, None, &[], &None, &[], &secret, &cmd,
@@ -951,7 +951,7 @@ mod tests {
         // The same env every container process gets, plus the immutability mark.
         let path = cfg.env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()).unwrap();
         assert!(path.split(':').any(|d| d == format!("{CONTAINER_MORLOC_HOME}/bin")), "{path}");
-        assert!(cfg.env.contains(&("MORLOC_IMMUTABLE".to_string(), "1".to_string())));
+        assert!(cfg.env.contains(&(crate::envvars::IMMUTABLE.to_string(), crate::envvars::ON.to_string())));
         assert!(cfg.read_only);
         assert_eq!(cfg.command.as_deref(), Some(&cmd[..]));
     }

@@ -513,9 +513,10 @@ impl EnvContext {
             (Some(_), Some(_)) => Err(DepsError::Env(format!(
                 "the requirements store {} and the pixi project {} belong to different \
                  environments; nothing was changed. A build sees its environment's store \
-                 through MORLOC_ENV_STORE, which `mim run` and `mim shell` set.",
+                 through {}, which `mim run` and `mim shell` set.",
                 self.requirements_dir().display(),
-                self.pixi_dir().display()
+                self.pixi_dir().display(),
+                crate::envvars::ENV_STORE
             ))),
             _ => Err(DepsError::Env(format!(
                 "the requirements store {} or the pixi project {} has no environment id; \

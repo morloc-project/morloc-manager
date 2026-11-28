@@ -301,7 +301,7 @@ impl Default for Config {
 
 /// Current on-disk schema version for `env.yaml`. Bump when the field set
 /// changes incompatibly and add a matching arm to `migrate_env_config`.
-pub const CURRENT_ENV_SCHEMA: u32 = 5;
+pub const CURRENT_ENV_SCHEMA: u32 = 6;
 
 /// Records written before schema versioning existed carry no `schema_version`
 /// field; they are the v1 baseline.
@@ -439,6 +439,9 @@ pub struct EnvironmentConfig {
     /// native env) means the host's architecture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arch: Option<crate::arch::Arch>,
+    /// PROV-11: why this environment must be rebuilt before it launches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebuild_required: Option<String>,
 }
 
 fn default_shm_size() -> String {
@@ -515,6 +518,7 @@ impl EnvironmentConfig {
             cert_fingerprints: Vec::new(),
             mount_home: None,
             arch: None,
+            rebuild_required: None,
         }
     }
 
@@ -843,7 +847,7 @@ pub struct NativeRuntime {
     #[serde(default)]
     pub manager_version: Option<String>,
     /// Absolute path of this env's provisioned morloc compiler
-    /// (`runtimes/<version>/morloc`). Exported as MORLOC_BIN on a managed `run` so
+    /// (`runtimes/<version>/morloc`). Exported as _MORLOC_BIN on a managed `run` so
     /// the build hook's reverse `morloc lang-support` call resolves the exact
     /// compiler without relying on PATH. `None` for records predating this field.
     #[serde(default)]
@@ -1332,6 +1336,7 @@ run:
             cert_fingerprints: Vec::new(),
             mount_home: None,
             arch: None,
+            rebuild_required: None,
         };
         assert_eq!(ec.active_image(), "/layered.sif");
     }
@@ -1361,6 +1366,7 @@ run:
             cert_fingerprints: Vec::new(),
             mount_home: None,
             arch: None,
+            rebuild_required: None,
         };
         assert_eq!(ec.active_image(), "/base.sif");
     }

@@ -17,11 +17,12 @@ Folders (host):
 
 Environment (exported into run/serve):
   MORLOC_HOME=$HOME/data/morloc/environments/n
-  MORLOC_ENV=n
-  MORLOC_ENV_STORE=$HOME/data/morloc/environments/n
-  MORLOC_BUILD_HOOK=$MIM
-  MORLOC_BIN=morloc
-  MORLOC_STRICT_CONDA=1
+  _MORLOC_ENV=n
+  _MORLOC_ENV_STORE=$HOME/data/morloc/environments/n
+  _MORLOC_BUILD_HOOK=$MIM
+  _MORLOC_BIN=morloc
+  _MORLOC_ENV_CONTRACT=1
+  _MORLOC_STRICT_CONDA=on
 
 Dependencies (locked):
   not solved yet (run `update`)
@@ -45,12 +46,13 @@ exit: 0
     "config": "$HOME/config/morloc/environments/n/env.yaml"
   },
   "environment": {
-    "MORLOC_BIN": "morloc",
-    "MORLOC_BUILD_HOOK": "$MIM",
-    "MORLOC_ENV": "n",
-    "MORLOC_ENV_STORE": "$HOME/data/morloc/environments/n",
     "MORLOC_HOME": "$HOME/data/morloc/environments/n",
-    "MORLOC_STRICT_CONDA": "1"
+    "_MORLOC_BIN": "morloc",
+    "_MORLOC_BUILD_HOOK": "$MIM",
+    "_MORLOC_ENV": "n",
+    "_MORLOC_ENV_CONTRACT": "1",
+    "_MORLOC_ENV_STORE": "$HOME/data/morloc/environments/n",
+    "_MORLOC_STRICT_CONDA": "on"
   },
   "dependencies": {
     "languages": [],
@@ -85,12 +87,19 @@ Environment (exported into run/serve):
   MORLOC_HOME=/opt/morloc
   MORLOC_STATE=/opt/morloc-state
   HOME=/home/morloc
-  MORLOC_ENV=container
-  MORLOC_ENV_STORE=/opt/morloc-state
-  MORLOC_BUILD_HOOK=/opt/morloc-runtime/mim
-  MORLOC_BIN=/opt/morloc-runtime/morloc
-  MORLOC_PIXI=/opt/pixi/bin/pixi
-  MORLOC_PIXI_DIR=/env
+  PATH=/opt/morloc/bin:/opt/morloc-runtime:/env/.pixi/envs/default/bin:/opt/.ghcup/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  PIXI_CACHE_DIR=/opt/morloc-pixi-cache
+  LANG=C.UTF-8
+  LC_ALL=C.UTF-8
+  MORLOC_BIN_LINK=off
+  CARGO_HOME=/opt/morloc-state/.cargo
+  _MORLOC_ENV=container
+  _MORLOC_ENV_STORE=/opt/morloc-state
+  _MORLOC_BUILD_HOOK=/opt/morloc-runtime/mim
+  _MORLOC_BIN=/opt/morloc-runtime/morloc
+  _MORLOC_PIXI=/opt/pixi/bin/pixi
+  _MORLOC_PIXI_DIR=/env
+  _MORLOC_ENV_CONTRACT=1
 
 Dependencies (locked):
   not solved yet (run `update`)
@@ -123,15 +132,22 @@ exit: 0
     "config": "$HOME/config/morloc/environments/c/env.yaml"
   },
   "environment": {
+    "CARGO_HOME": "/opt/morloc-state/.cargo",
     "HOME": "/home/morloc",
-    "MORLOC_BIN": "/opt/morloc-runtime/morloc",
-    "MORLOC_BUILD_HOOK": "/opt/morloc-runtime/mim",
-    "MORLOC_ENV": "container",
-    "MORLOC_ENV_STORE": "/opt/morloc-state",
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+    "MORLOC_BIN_LINK": "off",
     "MORLOC_HOME": "/opt/morloc",
-    "MORLOC_PIXI": "/opt/pixi/bin/pixi",
-    "MORLOC_PIXI_DIR": "/env",
-    "MORLOC_STATE": "/opt/morloc-state"
+    "MORLOC_STATE": "/opt/morloc-state",
+    "PATH": "/opt/morloc/bin:/opt/morloc-runtime:/env/.pixi/envs/default/bin:/opt/.ghcup/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "PIXI_CACHE_DIR": "/opt/morloc-pixi-cache",
+    "_MORLOC_BIN": "/opt/morloc-runtime/morloc",
+    "_MORLOC_BUILD_HOOK": "/opt/morloc-runtime/mim",
+    "_MORLOC_ENV": "container",
+    "_MORLOC_ENV_CONTRACT": "1",
+    "_MORLOC_ENV_STORE": "/opt/morloc-state",
+    "_MORLOC_PIXI": "/opt/pixi/bin/pixi",
+    "_MORLOC_PIXI_DIR": "/env"
   },
   "dependencies": {
     "languages": [],

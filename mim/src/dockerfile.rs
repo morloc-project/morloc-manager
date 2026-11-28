@@ -160,8 +160,8 @@ pub fn generate_deploy_dockerfile(input: &DeployDockerfileInput) -> String {
     // this would have no `morloc-nexus` to run.
     out.push_str("# The runtime's binaries: the nexus, and a launcher per program\n");
     out.push_str(&format!("ENV PATH=\"{mh}/bin:${{PATH}}\"\n"));
-    out.push_str(&format!("ENV MORLOC_HOME={mh}\n"));
-    out.push_str(&format!("ENV MORLOC_STATE={state}\n\n"));
+    out.push_str(&format!("ENV {}={mh}\n", crate::envvars::HOME));
+    out.push_str(&format!("ENV {}={state}\n\n", crate::envvars::STATE));
 
     // The base image points $HOME at a directory under the state root, which in
     // a pliable environment the state mount supplies. Nothing mounts it here, and
@@ -324,8 +324,8 @@ pub fn generate_slim_dockerfile(input: &SlimDockerfileInput) -> String {
         crate::paths::CONTAINER_PIXI_ENV_BIN,
         crate::paths::CONTAINER_PATH_TAIL
     ));
-    out.push_str(&format!("ENV MORLOC_HOME={mh}\n"));
-    out.push_str(&format!("ENV MORLOC_STATE={state}\n"));
+    out.push_str(&format!("ENV {}={mh}\n", crate::envvars::HOME));
+    out.push_str(&format!("ENV {}={state}\n", crate::envvars::STATE));
     out.push_str(&format!("ENV CONDA_PREFIX={prefix}\n"));
     out.push_str("ENV LANG=C.UTF-8 LC_ALL=C.UTF-8\n\n");
 
@@ -611,7 +611,7 @@ pub fn generate_dockerfile(input: &DockerfileInput) -> String {
         let src = crate::provision::runtime_src_dir(std::path::Path::new(runtime_bin));
         let src = src.display();
         out.push_str(&format!("RUN chmod -R a+rwX {src}\n"));
-        out.push_str(&format!("ENV MORLOC_RUNTIME_DIR={src}\n"));
+        out.push_str(&format!("ENV {}={src}\n", crate::envvars::RUNTIME_DIR));
     }
     // Both variants put the compiler dir on PATH (baked COPY dest, or a mount).
     out.push_str(&format!("ENV PATH=\"{runtime_bin}:${{PATH}}\"\n"));
@@ -730,7 +730,7 @@ pub fn generate_dockerfile(input: &DockerfileInput) -> String {
     // host-mounted, mutable dir, rebuildable if a dependency bumps the core
     // toolchain. This ENV points at that (mounted-at-run) prefix.
     out.push_str("# MORLOC_HOME (shims materialized into it at env setup, mounted at run)\n");
-    out.push_str(&format!("ENV MORLOC_HOME={}\n", input.morloc_home));
+    out.push_str(&format!("ENV {}={}\n", crate::envvars::HOME, input.morloc_home));
     out.push('\n');
     out.push_str(&format!("WORKDIR {}\n", crate::paths::CONTAINER_WORK));
     out.push('\n');

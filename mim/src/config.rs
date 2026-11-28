@@ -367,6 +367,17 @@ fn migrate_env_config(mut ec: EnvironmentConfig) -> Result<EnvironmentConfig> {
             // cross-architecture image, so the version is bumped to make that
             // record refuse to load there.
             4 => ec.schema_version = 5,
+            // v5 -> v6 (PROV-11): the variables mim shares with the compiler and
+            // its agent were renamed; every older environment must be rebuilt.
+            // A v5 mim refuses a v6 record rather than launching it.
+            5 => {
+                ec.rebuild_required = Some(
+                    "was built by a mim that predates the current environment-variable names, \
+                     so its compiler or dependency agent may not see this mim's settings"
+                        .to_string(),
+                );
+                ec.schema_version = 6;
+            }
             v => {
                 return Err(ManagerError::EnvError(format!(
                     "environment '{}' uses env schema v{v} with no migration path to v{}; \
@@ -961,6 +972,16 @@ mod tests {
         assert_eq!(migrated.container_arch().unwrap(), crate::arch::Arch::host().unwrap());
     }
 
+    /// PROV-11: a v5 record predates the `_MORLOC_` names and must be rebuilt.
+    #[test]
+    fn v5_record_migrates_to_v6_marked_for_rebuild() {
+        let mut ec = parse(V1_YAML);
+        ec.schema_version = 5;
+        let migrated = migrate_env_config(ec).expect("v5 migrates");
+        assert_eq!(migrated.schema_version, CURRENT_ENV_SCHEMA);
+        assert!(migrated.rebuild_required.is_some());
+    }
+
     #[test]
     fn arch_round_trips_through_yaml_in_its_canonical_spelling() {
         let mut ec = parse(V1_YAML);
@@ -1146,6 +1167,7 @@ mod tests {
             cert_fingerprints: Vec::new(),
             mount_home: None,
             arch: None,
+            rebuild_required: None,
         };
         write_config(&path, &ec).unwrap();
         let ec2: EnvironmentConfig = read_config(&path).unwrap();
@@ -1215,6 +1237,7 @@ mod tests {
             cert_fingerprints: Vec::new(),
             mount_home: None,
             arch: None,
+            rebuild_required: None,
         };
         let yaml = serde_yaml::to_string(&ec).unwrap();
         std::fs::write(&path, yaml).unwrap();

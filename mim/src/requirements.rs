@@ -30,7 +30,7 @@ pub(crate) fn load_lang_support(
     container: Option<arch::ContainerTarget>,
     base_image: &str,
 ) -> Result<langsupport::LangSupport> {
-    if let Ok(path) = std::env::var("MORLOC_LANG_SUPPORT") {
+    if let Ok(path) = std::env::var(crate::envvars::LANG_SUPPORT) {
         if !path.is_empty() {
             let text = std::fs::read_to_string(&path).map_err(|e| {
                 ManagerError::EnvError(format!("cannot read MORLOC_LANG_SUPPORT {path}: {e}"))

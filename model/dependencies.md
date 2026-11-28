@@ -5,7 +5,7 @@ Intent: proposed
 Code: conforms 2026-11-15
 
 Inside an environment, `morloc make` runs
-`$MORLOC_BUILD_HOOK sync --name <key> --spec envspec.json --root <dir>
+`$_MORLOC_BUILD_HOOK sync --name <key> --spec envspec.json --root <dir>
 [--installed]` before compiling pools. Exit 0 means the toolchain now
 satisfies the spec; any other status fails the build. The hook writes only
 to standard error.
@@ -115,7 +115,7 @@ Intent: ruled 2026-11-04
 Code: conforms 2026-11-04
 Tests: the_hook_store_is_the_environments_not_the_states, a_hook_without_the_store_marker_refuses, a_hook_whose_store_is_gone_refuses_and_creates_nothing, managed_launches_name_the_environments_store
 
-Every managed process carries `MORLOC_ENV_STORE`, the environment's store
+Every managed process carries `_MORLOC_ENV_STORE`, the environment's store
 as that process sees it. The build hook reads its specs, pins and lock from
 it, never from `MORLOC_STATE`, so a build under another state changes the
 environment's world and no other. A hook started without it, or whose

@@ -290,7 +290,7 @@ pub fn clean_files(roots: &Roots, crates: bool, dry_run: bool) -> Result<()> {
 /// The runtime and the compiler's state of the environment this process runs
 /// in. A native launch sets only MORLOC_HOME, which is then also the state.
 fn clean_roots(var: impl Fn(&str) -> Option<String>) -> Result<clean::Roots> {
-    let home = var("MORLOC_HOME").filter(|v| !v.is_empty()).ok_or_else(|| {
+    let home = var(crate::envvars::HOME).filter(|v| !v.is_empty()).ok_or_else(|| {
         ManagerError::EnvError("MORLOC_HOME is not set; is this a morloc environment?".to_string())
     })?;
     let state = envagent::compiler_state(&var).expect("MORLOC_HOME is set");
@@ -308,7 +308,7 @@ pub(crate) fn clean_env(
     uninstalled: bool,
     dry_run: bool,
 ) -> Result<()> {
-    if std::env::var_os("MORLOC_ENV").is_some() {
+    if crate::envvars::var(crate::envvars::ENV).is_some() {
         if name.is_some() || system {
             return Err(ManagerError::EnvError(
                 "inside an environment, `mim clean` cleans this one; drop the name".to_string(),
@@ -338,10 +338,8 @@ pub(crate) fn clean_env(
     if !dry_run {
         require_env_writable(scope, &env_name, "`mim clean`")?;
     }
-    let mut args: Vec<String> = ["sh", "-c", "exec \"$MORLOC_BUILD_HOOK\" clean \"$@\"", "mim-clean"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let script = format!("exec \"${}\" clean \"$@\"", crate::envvars::BUILD_HOOK);
+    let mut args: Vec<String> = vec!["sh".to_string(), "-c".to_string(), script, "mim-clean".to_string()];
     for (on, flag) in [(crates, "--crates"), (uninstalled, "--uninstalled"), (dry_run, "--dry-run")] {
         if on {
             args.push(flag.to_string());
@@ -538,13 +536,13 @@ mod tests {
     /// which a native launch leaves to MORLOC_HOME.
     #[test]
     fn clean_inside_a_native_environment_uses_the_compilers_state() {
-        let native = |k: &str| (k == "MORLOC_HOME").then(|| "/env/data".to_string());
+        let native = |k: &str| (k == crate::envvars::HOME).then(|| "/env/data".to_string());
         let roots = clean_roots(native).unwrap();
         assert_eq!(roots.state, std::path::PathBuf::from("/env/data"));
         assert_eq!(roots.home, std::path::PathBuf::from("/env/data"));
         let container = |k: &str| match k {
-            "MORLOC_HOME" => Some("/opt/morloc".to_string()),
-            "MORLOC_STATE" => Some("/opt/morloc-state".to_string()),
+            crate::envvars::HOME => Some("/opt/morloc".to_string()),
+            crate::envvars::STATE => Some("/opt/morloc-state".to_string()),
             _ => None,
         };
         assert_eq!(clean_roots(container).unwrap().state, std::path::PathBuf::from("/opt/morloc-state"));

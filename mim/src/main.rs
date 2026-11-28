@@ -11,6 +11,7 @@ mod doctor;
 mod dockerfile;
 mod dotfiles;
 mod envagent;
+mod envvars;
 mod envlock;
 mod environment;
 mod error;

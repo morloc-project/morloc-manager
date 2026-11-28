@@ -326,6 +326,7 @@ fn rematerialize_world(
         let prev_version = ec.morloc_version.clone();
         ec.morloc_version = stdlib.parse::<Version>().ok().or(prev_version);
         ec.built_image = Some(image_tag);
+        ec.rebuild_required = None;
         cfg::write_env_config(scope, name, &ec)?;
         eprintln!(
             "Note: dev env stdlib base is now {stdlib}. Rebuild the compiler from \
@@ -353,6 +354,7 @@ fn rematerialize_world(
         let mver = materialize_native_env(lock, scope, name, &specs, &lang_pins, &ec.conda_packages, effective_version, local_runtime.as_deref(), verbose)?;
         let mut ec = ec;
         ec.morloc_version = mver.parse::<Version>().ok();
+        ec.rebuild_required = None;
         cfg::write_env_config(scope, name, &ec)?;
         return Ok(());
     }
@@ -365,6 +367,7 @@ fn rematerialize_world(
     let mut ec = ec;
     ec.built_image = Some(image_tag);
     ec.morloc_version = mver.parse::<Version>().ok();
+    ec.rebuild_required = None;
     cfg::write_env_config(scope, name, &ec)?;
     Ok(())
 }

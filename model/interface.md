@@ -84,7 +84,7 @@ Code: conforms 2026-11-15
 `schema` integer, the release `version`, the name of the runtime source
 archive (`runtime_src`, unpacking to `runtime/`), the compiler's contract `versions` (as printed by
 `morloc versions`: `morloc_version`, `abi_version`, `envspec_version`,
-`lang_support_schema`), a `triples` map from platform (`linux-x86_64`,
+`lang_support_schema`, `env_version`), a `triples` map from platform (`linux-x86_64`,
 ...) to that platform's assets (the compiler under `morloc`), and the
 `sha256` of every asset. PROV-1 to PROV-3 and
 PROV-6 say how mim uses it.
@@ -93,10 +93,10 @@ PROV-6 say how mim uses it.
 Intent: proposed
 Code: deviates F78
 
-mim exports `MORLOC_ENV`, `MORLOC_BUILD_HOOK` and `MORLOC_BIN` together
-(RUN-2). The compiler calls the hook only when `MORLOC_ENV` is set, and
-fails `morloc make` when `MORLOC_ENV` is set without `MORLOC_BUILD_HOOK`.
-`MORLOC_BIN` lets the hook call back `morloc lang-support` on the exact
+mim exports `_MORLOC_ENV`, `_MORLOC_BUILD_HOOK` and `_MORLOC_BIN` together
+(RUN-2). The compiler calls the hook only when `_MORLOC_ENV` is set, and
+fails `morloc make` when `_MORLOC_ENV` is set without `_MORLOC_BUILD_HOOK`.
+`_MORLOC_BIN` lets the hook call back `morloc lang-support` on the exact
 compiler that is building. `MORLOC_MIM_ENV` overrides the hook binary for
 development (PROV-8).
 
@@ -117,10 +117,10 @@ Code: conforms 2026-11-15
 Tests: an_empty_pixi_variable_means_pixi_on_path
 
 Besides IFC-7's variables, the hook reads `MORLOC_HOME` (the runtime,
-required), `MORLOC_ENV_STORE` (the environment's store, required; DEP-11),
-`MORLOC_PIXI` (the solver, default `pixi` on `PATH`), `MORLOC_PIXI_DIR`
-(the solver project, default `<store>/pixi`) and `MORLOC_IMMUTABLE`
-(non-empty and not `0` marks the environment immutable; DEP-10).
+required), `_MORLOC_ENV_STORE` (the environment's store, required; DEP-11),
+`_MORLOC_PIXI` (the solver, default `pixi` on `PATH`), `_MORLOC_PIXI_DIR`
+(the solver project, default `<store>/pixi`) and `_MORLOC_IMMUTABLE`
+(a boolean, IFC-11; true marks the environment immutable; DEP-10).
 `MORLOC_STATE` never chooses the store.
 
 ### IFC-10 The compiler says whether its runtime and bindings are current
@@ -135,7 +135,7 @@ on stdout, exit 0, with `runtime.ok` (and a `reason`) and, per language, a
 builds and writes nothing. mim reads the language markers of such a
 compiler never, and deletes them never.
 
-- The build hook asks the compiler named by `MORLOC_BIN`, run as a build
+- The build hook asks the compiler named by `_MORLOC_BIN`, run as a build
   runs (scrubbed, the activation applied, `MORLOC_HOME` set, the hook
   unset), for the program's languages that have a binding (py, r, cpp,
   and rust, which has no marker of mim's own). A runtime that
@@ -161,3 +161,23 @@ compiler never, and deletes them never.
 Why: the user chose the compiler as the one authority (2026-11-26), after
 F119 showed two readers of an unspecified marker drifting apart.
 
+### IFC-11 mim names the compiler's environment variables as the compiler declares them
+Intent: proposed
+Code: deviates F144
+Tests: every_shared_variable_is_declared_by_the_compiler, a_boolean_mim_reads_takes_the_compilers_words, the_booleans_mim_writes_are_compiler_words, the_gate_refuses_a_compiler_of_another_environment_contract, a_release_without_an_environment_contract_is_refused
+
+Every variable mim sets for the compiler or reads from it is declared in
+the compiler's `model/runtime/env.tsv` (compiler spec ENV-2) under the same
+name; what mim sets for the compiler and its build hook is `ambient`
+(`_MORLOC_*`, compiler spec ENV-1). mim declares every variable name it
+uses in one module, `morloc-deps::envvars`. A boolean mim writes is `on` or `off`; one
+it reads follows compiler spec ENV-3, an unknown value being an error
+naming the variable. An empty value is unset (compiler spec ENV-6). The
+names carry the contract version `env_version` (compiler spec ENV-10); mim
+reads one MAJOR, `morloc-deps::version::ENV_MAJOR`, refuses a compiler
+that reports another or none, naming the boundary (PROV-3), and
+exports it to every managed process as `_MORLOC_ENV_CONTRACT`, which the
+compiler checks. The table check runs against the workspace's compiler
+checkout; without one it fails unless `MIM_SKIP_COMPILER_TABLE` is true. mim
+turns off binary linking with `MORLOC_BIN_LINK=off`, never with an empty
+`MORLOC_BIN_LINK_DIR`, and waives the eval token with `MORLOC_EVAL_AUTH=off`.

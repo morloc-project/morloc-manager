@@ -502,7 +502,7 @@ fn check_pixi_present(c: &mut Counts, scope: Scope) {
     match crate::runner::native::locate_pixi(scope) {
         Some(p) => c.pass(&format!("pixi present ({})", p.display())),
         None => c.warn(
-            "pixi not found (MORLOC_PIXI unset and none provisioned) -- dependency solves must provision it",
+            "pixi not found (_MORLOC_PIXI unset and none provisioned) -- dependency solves must provision it",
         ),
     }
 }
@@ -937,7 +937,7 @@ fn check_staleness(c: &mut Counts, ec: &EnvironmentConfig, rt: &NativeRuntime) {
     // Natively the build hook is the running mim itself, so the agent is coherent
     // with the manager by construction -- unless MORLOC_MIM_ENV overrides it, in
     // which case check that override resolves and report its version.
-    match std::env::var("MORLOC_MIM_ENV") {
+    match std::env::var(crate::envvars::MIM_ENV) {
         Ok(p) if !p.is_empty() => {
             let agent = std::path::PathBuf::from(&p);
             if !agent.is_file() {

@@ -21,9 +21,9 @@ earlier docker run wrote as another uid.
 Intent: proposed
 Code: deviates F14
 
-Every command mim launches in an environment exports `MORLOC_ENV` (the
-environment's name), `MORLOC_BUILD_HOOK` (the agent, PROV-8) and
-`MORLOC_BIN` (the compiler), together, so `morloc make` inside it keeps the
+Every command mim launches in an environment exports `_MORLOC_ENV` (the
+environment's name), `_MORLOC_BUILD_HOOK` (the agent, PROV-8),
+`_MORLOC_BIN` (the compiler) and `_MORLOC_ENV_CONTRACT` (IFC-11), together, so `morloc make` inside it keeps the
 toolchain in step (DEP-1).
 
 ### RUN-3 The exit status is the command's
@@ -45,7 +45,7 @@ worlds never mix compiler flags or library paths.
 
 ### RUN-5 Only declared variables cross into a container
 Intent: proposed
-Code: deviates F101
+Code: deviates F101, F145
 
 A container sees the host's environment variables only as named with
 `--env-var` or `--env-file`. Extra engine flags come from the environment's
@@ -67,7 +67,7 @@ per-target program or flag overrides (`TARGET_CC`, `CC_<target>`,
 `CFLAGS_<target>`, cargo's target linker) that the record does not set. The record carries no `CONDA_SHLVL`
 and no `CONDA_BACKUP_*`, so a conda in the user's shell activates on top of
 the environment, ahead of it on `PATH`, rather than deactivating it. Native
-`run` and `shell` export `MORLOC_STRICT_CONDA`, so a `morloc init` there
+`run` and `shell` export `_MORLOC_STRICT_CONDA`, so a `morloc init` there
 holds its tools to the prefix. `shell` never undoes the user's startup
 files; it warns when they moved `CONDA_PREFIX` or dropped the prefix's
 `bin` from `PATH`, and when the record names a compiler that is not a

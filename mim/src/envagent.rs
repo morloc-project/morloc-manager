@@ -1,7 +1,7 @@
 //! The in-environment dependency agent, built into `mim`.
 //!
 //! It runs *inside* a morloc environment: the compiler invokes `mim` as the build
-//! hook named by `MORLOC_BUILD_HOOK`, calling `mim sync --name <key> --spec
+//! hook named by `_MORLOC_BUILD_HOOK`, calling `mim sync --name <key> --spec
 //! envspec.json --root <root>`; a user may run `mim sync`/`clean`/`spec` directly
 //! in an entered shell. All three operate on that env's dependency world via the
 //! shared `morloc-deps` kernel:
@@ -15,15 +15,15 @@
 //! agent inside `mim` makes it version-coherent with the manager by construction
 //! and keeps `mim` a single, freely relocatable binary.
 //! Inputs come from the activated environment:
-//!   * `MORLOC_ENV_STORE` -- the env's store (holds `requirements/`, `pixi/`); see
+//!   * `_MORLOC_ENV_STORE` -- the env's store (holds `requirements/`, `pixi/`); see
 //!     [`hook_context`]
 //!   * `morloc lang-support` -- the language-support table, from the compiler at
-//!     `MORLOC_BIN` (else `morloc` on PATH), coherent with the driving compiler
-//!   * `MORLOC_PIXI` (or `pixi` on PATH) -- the pixi solver
+//!     `_MORLOC_BIN` (else `morloc` on PATH), coherent with the driving compiler
+//!   * `_MORLOC_PIXI` (or `pixi` on PATH) -- the pixi solver
 //!   * the host's conda platform tag, computed in-process
 //!
 //! It drives `morloc init` for on-demand shim builds via two env vars the
-//! compiler reads (see [`ENV_STRICT_CONDA`], [`ENV_INIT_INCREMENTAL`]).
+//! compiler reads (see [`crate::envvars::STRICT_CONDA`], [`crate::envvars::INIT_INCREMENTAL`]).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -34,13 +34,6 @@ use morloc_deps::envstore::{EnvContext, Provenance, SolveInputs};
 use morloc_deps::error::DepsError;
 use morloc_deps::langsupport::LangSupport;
 use morloc_deps::platform::conda_platform;
-
-/// Tells `morloc init` to select ONLY conda-prefix tools (never a stray host
-/// python/R) and be fail-closed, so shims are ABI-coherent with the env interpreter.
-pub(crate) const ENV_STRICT_CONDA: &str = "MORLOC_STRICT_CONDA";
-/// Tells `morloc init` to skip the already-built runtime and language shims and
-/// build only what is missing (a bare init rebuilds everything).
-pub(crate) const ENV_INIT_INCREMENTAL: &str = "MORLOC_INIT_INCREMENTAL";
 
 /// `mim sync`: merge a program spec into the environment's world spec and re-solve.
 /// Invoked by the morloc compiler as the build hook when a program is built.
@@ -77,6 +70,7 @@ fn sync_in(
     let lock = ctx.lock_env()?;
     ctx.check_env_ids()?;
     let home = morloc_home()?;
+    let immutable = env_is_immutable()?;
 
     // Local (filesystem-path) deps never reach the store module-relative. An
     // installed program's Python locals are snapshotted into the pixi project
@@ -89,7 +83,7 @@ fn sync_in(
     let resolved = if es.has_local_deps() {
         let root = root.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
         if supersede {
-            if env_is_immutable() {
+            if immutable {
                 return Err(DepsError::Env(format!(
                     "installing '{name}' needs a snapshot of its local python dependencies \
                      in the environment, which a served or frozen image cannot take. Install \
@@ -115,7 +109,7 @@ fn sync_in(
     let langs = shim_langs(&es);
     // IFC-10: whether the compiler's answer decided this immutable build.
     let mut judged = false;
-    if let (Some(morloc), true) = (authority, env_is_immutable()) {
+    if let (Some(morloc), true) = (authority, immutable) {
         // The ambient environment is the image's own; it is not scrubbed,
         // since scrubbing would take the image's interpreters off PATH.
         if langs.is_empty() {
@@ -130,7 +124,7 @@ fn sync_in(
             }
         }
     }
-    if !judged && !missing.is_empty() && env_is_immutable() {
+    if !judged && !missing.is_empty() && immutable {
         return Err(DepsError::Env(format!(
             "building '{name}' needs a morloc binding for language(s) this environment does \
              not provide: {}. On-demand language provisioning is only available in a native \
@@ -144,7 +138,7 @@ fn sync_in(
 
     // DEP-10: an immutable environment refuses before writing anything a sync
     // that would solve, or that needs a binding rebuilt for the current prefix.
-    if env_is_immutable() {
+    if immutable {
         if ctx.sync_changes_world(&key, provenance, &resolved, supersede, inputs)? {
             return Err(DepsError::Env(format!(
                 "building '{name}' needs packages this environment does not hold, and a \
@@ -178,7 +172,7 @@ fn sync_in(
     };
 
     if !judged {
-        if let (Some(morloc), false) = (authority, env_is_immutable()) {
+        if let (Some(morloc), false) = (authority, immutable) {
             match ensure_bindings(morloc, &activation, &home, &langs) {
                 Ok(()) => judged = true,
                 Err(BindingsError::Refused(e)) => return Err(e),
@@ -201,7 +195,7 @@ fn sync_in(
     // so it is rebuilt here like a missing one: its marker goes, which is what
     // an incremental `morloc init` keys the rebuild on.
     let stale = stale_declared_shims(&es, &home, &abi::meta_dir(&ctx.pixi_dir()));
-    if !stale.is_empty() && env_is_immutable() {
+    if !stale.is_empty() && immutable {
         return Err(stale_binding_refusal(name, &stale));
     }
     let mut missing = missing;
@@ -224,7 +218,7 @@ fn sync_in(
             "Provisioning morloc bindings for language(s): {}...",
             missing.join(", ")
         );
-        let morloc = std::env::var("MORLOC_BIN").unwrap_or_else(|_| "morloc".to_string());
+        let morloc = crate::envvars::var(crate::envvars::BIN).unwrap_or_else(|| "morloc".to_string());
         build_new_language_shims(&morloc, &activation, &home)?;
     }
 
@@ -279,7 +273,7 @@ fn stale_declared_shims(es: &EnvSpec, home: &Path, meta_dir: &Path) -> Vec<abi::
 /// always exports it, and building/checking shims against the wrong home would
 /// loop forever.
 fn morloc_home() -> Result<PathBuf, DepsError> {
-    std::env::var("MORLOC_HOME").ok().filter(|v| !v.is_empty()).map(PathBuf::from).ok_or_else(|| {
+    std::env::var(crate::envvars::HOME).ok().filter(|v| !v.is_empty()).map(PathBuf::from).ok_or_else(|| {
         DepsError::Env(
             "MORLOC_HOME is not set; on-demand language provisioning needs it to locate the \
              runtime where language bindings are built. Run inside a morloc environment."
@@ -290,18 +284,16 @@ fn morloc_home() -> Result<PathBuf, DepsError> {
 
 /// Whether this environment is immutable (served or frozen): its language set is
 /// fixed at build time and its runtime prefix is read-only, so on-demand
-/// provisioning must be refused. Signalled by the manager via `MORLOC_IMMUTABLE`
-/// (any non-empty, non-"0" value). A native or pliable (writable) container
+/// provisioning must be refused. Signalled by the manager via `_MORLOC_IMMUTABLE`
+/// (an ENV-3 boolean; any other value is an error). A native or pliable (writable) container
 /// environment leaves it unset.
-fn env_is_immutable() -> bool {
-    std::env::var("MORLOC_IMMUTABLE")
-        .map(|v| !v.is_empty() && v != "0")
-        .unwrap_or(false)
+fn env_is_immutable() -> Result<bool, DepsError> {
+    crate::envvars::bool_var(crate::envvars::IMMUTABLE, false).map_err(DepsError::Env)
 }
 
 /// Build the shims for on-demand-provisioned languages by re-running `morloc
-/// init` incrementally and strict (see [`ENV_INIT_INCREMENTAL`],
-/// [`ENV_STRICT_CONDA`]). The fresh activation puts the just-installed interpreter
+/// init` incrementally and strict (see [`crate::envvars::INIT_INCREMENTAL`],
+/// [`crate::envvars::STRICT_CONDA`]). The fresh activation puts the just-installed interpreter
 /// on PATH (and CONDA_PREFIX, which strict mode requires); no FHS wrapping, since
 /// the agent already runs inside the env's execution environment.
 fn build_new_language_shims(morloc: &str, activation: &[(String, String)], home: &Path) -> Result<(), DepsError> {
@@ -309,11 +301,11 @@ fn build_new_language_shims(morloc: &str, activation: &[(String, String)], home:
     cmd.arg("init");
     // PROV-5: unless the launcher chose a link dir, link nothing into the
     // user's own bin directory.
-    if std::env::var_os("MORLOC_BIN_LINK_DIR").is_none() {
-        cmd.env("MORLOC_BIN_LINK_DIR", "");
+    if crate::envvars::var(crate::envvars::BIN_LINK_DIR).is_none() {
+        cmd.env(crate::envvars::BIN_LINK, crate::envvars::OFF);
     }
-    cmd.env(ENV_INIT_INCREMENTAL, "1");
-    cmd.env(ENV_STRICT_CONDA, "1");
+    cmd.env(crate::envvars::INIT_INCREMENTAL, crate::envvars::ON);
+    cmd.env(crate::envvars::STRICT_CONDA, crate::envvars::ON);
     let status = cmd
         .status()
         .map_err(|e| DepsError::Env(format!("could not run `{morloc} init`: {e}")))?;
@@ -336,19 +328,19 @@ fn compiler_command(morloc: &str, activation: Option<&[(String, String)]>, home:
         morloc_deps::ambient::scrub(&mut cmd);
         crate::runner::native::apply_activation(&mut cmd, activation);
     }
-    cmd.env("MORLOC_HOME", home);
-    cmd.env_remove("MORLOC_BUILD_HOOK");
+    cmd.env(crate::envvars::HOME, home);
+    cmd.env_remove(crate::envvars::BUILD_HOOK);
     cmd
 }
 
 /// IFC-10: the compiler to ask whether bindings are current, when it can be
-/// asked: it offers `morloc init --check` and is named by `MORLOC_BIN` (a
+/// asked: it offers `morloc init --check` and is named by `_MORLOC_BIN` (a
 /// compiler found on PATH may not be the one that builds).
 fn bindings_authority(support: &LangSupport, var: impl Fn(&str) -> Option<String>) -> Option<String> {
     if support.bindings_check < 1 {
         return None;
     }
-    var("MORLOC_BIN").filter(|v| !v.is_empty())
+    var(crate::envvars::BIN).filter(|v| !v.is_empty())
 }
 
 /// The languages of a program's pools that have a binding the compiler
@@ -645,29 +637,29 @@ struct HookContext {
 /// `$HOME/.local/share/morloc`, an empty value counting as unset.
 pub(crate) fn compiler_state(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let set = |k: &str| var(k).filter(|v| !v.is_empty());
-    set("MORLOC_STATE")
-        .or_else(|| set("MORLOC_HOME"))
+    set(crate::envvars::STATE)
+        .or_else(|| set(crate::envvars::HOME))
         .map(PathBuf::from)
         .or_else(|| set("HOME").map(|h| Path::new(&h).join(".local/share/morloc")))
 }
 
-/// DEP-11: the store is `MORLOC_ENV_STORE`, never the build's state, and it
+/// DEP-11: the store is `_MORLOC_ENV_STORE`, never the build's state, and it
 /// must exist. The pixi project defaults to `<store>/pixi`; a container passes
-/// `MORLOC_PIXI_DIR`. The build's state is the compiler's: `MORLOC_STATE`, else
+/// `_MORLOC_PIXI_DIR`. The build's state is the compiler's: `MORLOC_STATE`, else
 /// `MORLOC_HOME`, else `$HOME/.local/share/morloc`, an empty value counting as
 /// unset. States are compared and keyed by their canonical path.
 fn hook_context(var: impl Fn(&str) -> Option<String>) -> Result<HookContext, DepsError> {
     let set = |k: &str| var(k).filter(|v| !v.is_empty());
-    let store = set("MORLOC_ENV_STORE").map(PathBuf::from).ok_or_else(|| {
+    let store = set(crate::envvars::ENV_STORE).map(PathBuf::from).ok_or_else(|| {
         DepsError::Env(
-            "MORLOC_ENV_STORE is not set, so the environment this build belongs to is \
+            "_MORLOC_ENV_STORE is not set, so the environment this build belongs to is \
              unknown; nothing was changed. Run the build inside `mim run` or `mim shell`."
                 .to_string(),
         )
     })?;
     let canon_store = std::fs::canonicalize(&store).map_err(|e| {
         DepsError::Env(format!(
-            "the environment store {} named by MORLOC_ENV_STORE cannot be used ({e}); \
+            "the environment store {} named by _MORLOC_ENV_STORE cannot be used ({e}); \
              nothing was changed. If the environment was renamed or removed, start it \
              again with `mim run` or `mim shell`.",
             store.display()
@@ -680,7 +672,7 @@ fn hook_context(var: impl Fn(&str) -> Option<String>) -> Result<HookContext, Dep
         None => Some(PathBuf::new()),
     };
     let mut ctx = EnvContext::new(&store);
-    if let Some(pixi_dir) = set("MORLOC_PIXI_DIR") {
+    if let Some(pixi_dir) = set(crate::envvars::PIXI_DIR) {
         ctx = ctx.with_pixi_dir(pixi_dir);
     }
     Ok(HookContext { ctx, foreign_state })
@@ -705,24 +697,24 @@ fn record_slot(name: &str, installed: bool, foreign_state: Option<&Path>) -> (St
     }
 }
 
-/// The pixi binary: `MORLOC_PIXI` if the environment names it, else `pixi` on PATH
+/// The pixi binary: `_MORLOC_PIXI` if the environment names it, else `pixi` on PATH
 /// (resolved by the OS at spawn).
 fn pixi_bin() -> PathBuf {
     pixi_bin_from(|k| std::env::var(k).ok())
 }
 
-/// IFC-9: `MORLOC_PIXI`, an empty value counting as unset, else `pixi`.
+/// IFC-9: `_MORLOC_PIXI`, an empty value counting as unset, else `pixi`.
 fn pixi_bin_from(var: impl Fn(&str) -> Option<String>) -> PathBuf {
-    var("MORLOC_PIXI").filter(|v| !v.is_empty()).map_or_else(|| PathBuf::from("pixi"), PathBuf::from)
+    var(crate::envvars::PIXI).filter(|v| !v.is_empty()).map_or_else(|| PathBuf::from("pixi"), PathBuf::from)
 }
 
 /// The language-support table, obtained from the compiler. Prefer the exact
-/// compiler that invoked us (`MORLOC_BIN`, exported by `morloc make` on the build
+/// compiler that invoked us (`_MORLOC_BIN`, exported by `morloc make` on the build
 /// hook) so the table stays coherent with the driving compiler AND the reverse
 /// call does not depend on `morloc` being on PATH; fall back to `morloc` on PATH
 /// when run directly in an entered shell.
 fn load_lang_support() -> Result<LangSupport, DepsError> {
-    let morloc = std::env::var("MORLOC_BIN").unwrap_or_else(|_| "morloc".to_string());
+    let morloc = crate::envvars::var(crate::envvars::BIN).unwrap_or_else(|| "morloc".to_string());
     let out = Command::new(&morloc)
         .arg("lang-support")
         .output()
@@ -774,7 +766,7 @@ mod tests {
     #[test]
     fn a_compiler_is_asked_only_when_it_offers_the_check_and_is_named() {
         let mut support = LangSupport::from_json(r#"{"toolchain":[],"languages":{}}"#).unwrap();
-        let bin = |k: &str| (k == "MORLOC_BIN").then(|| "/x/morloc".to_string());
+        let bin = |k: &str| (k == crate::envvars::BIN).then(|| "/x/morloc".to_string());
         assert_eq!(bindings_authority(&support, bin), None);
         support.bindings_check = 1;
         assert_eq!(bindings_authority(&support, bin), Some("/x/morloc".to_string()));
@@ -907,7 +899,7 @@ mod tests {
     fn the_unactivated_check_leaves_the_ambient_path_alone() {
         let cmd = compiler_command("morloc", None, Path::new("/home"));
         assert!(cmd.get_envs().all(|(k, _)| k != "PATH"));
-        assert!(cmd.get_envs().any(|(k, v)| k == "MORLOC_BUILD_HOOK" && v.is_none()));
+        assert!(cmd.get_envs().any(|(k, v)| k == crate::envvars::BUILD_HOOK && v.is_none()));
     }
 
     #[test]
@@ -964,7 +956,7 @@ mod tests {
         assert!(stale_declared_shims(&py, &home, &meta).is_empty());
     }
 
-    /// An empty MORLOC_PIXI is unset, like every variable the hook reads.
+    /// An empty _MORLOC_PIXI is unset, like every variable the hook reads.
     #[test]
     fn an_empty_pixi_variable_means_pixi_on_path() {
         assert_eq!(pixi_bin_from(|_| Some(String::new())), PathBuf::from("pixi"));
@@ -988,10 +980,10 @@ mod tests {
         let pixi = d.path().join("pixi");
 
         let hook = hook_context(vars(&[
-            ("MORLOC_ENV_STORE", &store),
-            ("MORLOC_STATE", &private),
-            ("MORLOC_HOME", &store),
-            ("MORLOC_PIXI_DIR", &pixi),
+            (crate::envvars::ENV_STORE, &store),
+            (crate::envvars::STATE, &private),
+            (crate::envvars::HOME, &store),
+            (crate::envvars::PIXI_DIR, &pixi),
         ]))
         .unwrap();
         assert_eq!(hook.ctx.env_home(), store.as_path());
@@ -1000,11 +992,11 @@ mod tests {
 
         // The environment's own state, spelled differently, is not foreign.
         let spelled = d.path().join("private/../env");
-        let own = hook_context(vars(&[("MORLOC_ENV_STORE", &store), ("MORLOC_STATE", &spelled)])).unwrap();
+        let own = hook_context(vars(&[(crate::envvars::ENV_STORE, &store), (crate::envvars::STATE, &spelled)])).unwrap();
         assert_eq!(own.foreign_state, None);
 
         // Natively MORLOC_STATE is unset and the state is MORLOC_HOME.
-        let native = hook_context(vars(&[("MORLOC_ENV_STORE", &store), ("MORLOC_HOME", &store)])).unwrap();
+        let native = hook_context(vars(&[(crate::envvars::ENV_STORE, &store), (crate::envvars::HOME, &store)])).unwrap();
         assert_eq!(native.foreign_state, None);
         assert_eq!(native.ctx.pixi_dir(), store.join("pixi"));
     }
@@ -1012,17 +1004,17 @@ mod tests {
     #[test]
     fn a_hook_without_the_store_marker_refuses() {
         let d = tempfile::tempdir().unwrap();
-        let err = hook_context(vars(&[("MORLOC_STATE", d.path()), ("MORLOC_HOME", d.path())]))
+        let err = hook_context(vars(&[(crate::envvars::STATE, d.path()), (crate::envvars::HOME, d.path())]))
             .err()
-            .expect("a hook without MORLOC_ENV_STORE must refuse");
-        assert!(err.to_string().contains("MORLOC_ENV_STORE"), "{err}");
+            .expect("a hook without _MORLOC_ENV_STORE must refuse");
+        assert!(err.to_string().contains(crate::envvars::ENV_STORE), "{err}");
     }
 
     #[test]
     fn a_hook_whose_store_is_gone_refuses_and_creates_nothing() {
         let d = tempfile::tempdir().unwrap();
         let gone = d.path().join("renamed-away");
-        let err = hook_context(vars(&[("MORLOC_ENV_STORE", &gone), ("MORLOC_STATE", &gone)]))
+        let err = hook_context(vars(&[(crate::envvars::ENV_STORE, &gone), (crate::envvars::STATE, &gone)]))
             .err()
             .expect("a hook whose store does not exist must refuse");
         assert!(err.to_string().contains(&gone.display().to_string()), "{err}");
@@ -1041,7 +1033,7 @@ mod tests {
         let slash = PathBuf::from(format!("{}/", private.display()));
 
         let key = |state: &Path| {
-            let hook = hook_context(vars(&[("MORLOC_ENV_STORE", &store), ("MORLOC_STATE", state)])).unwrap();
+            let hook = hook_context(vars(&[(crate::envvars::ENV_STORE, &store), (crate::envvars::STATE, state)])).unwrap();
             record_slot("prog", true, hook.foreign_state.as_deref()).0
         };
         assert_eq!(key(&private), key(&slash));
@@ -1057,11 +1049,11 @@ mod tests {
         let default_state = home.join(".local/share/morloc");
         std::fs::create_dir_all(&default_state).unwrap();
 
-        let hook = hook_context(vars(&[("MORLOC_ENV_STORE", &store), ("HOME", &home)])).unwrap();
+        let hook = hook_context(vars(&[(crate::envvars::ENV_STORE, &store), ("HOME", &home)])).unwrap();
         assert_eq!(hook.foreign_state, Some(default_state.canonicalize().unwrap()));
 
         // When that default is the store, the build is the environment's own.
-        let own = hook_context(vars(&[("MORLOC_ENV_STORE", &default_state), ("HOME", &home)])).unwrap();
+        let own = hook_context(vars(&[(crate::envvars::ENV_STORE, &default_state), ("HOME", &home)])).unwrap();
         assert_eq!(own.foreign_state, None);
     }
 
@@ -1129,9 +1121,9 @@ mod tests {
         let _held = manager.lock_env().unwrap();
 
         let hook = hook_context(vars(&[
-            ("MORLOC_ENV_STORE", &data_dir),
-            ("MORLOC_STATE", &private),
-            ("MORLOC_PIXI_DIR", &data_dir.join("pixi")),
+            (crate::envvars::ENV_STORE, &data_dir),
+            (crate::envvars::STATE, &private),
+            (crate::envvars::PIXI_DIR, &data_dir.join("pixi")),
         ]))
         .unwrap();
         let file = std::fs::OpenOptions::new()

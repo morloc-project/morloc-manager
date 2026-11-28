@@ -5,6 +5,27 @@ items cite these as `Code: deviates F<n>`.
 
 ## Needs a ruling
 
+### F145 Native launches leak the caller's ambient variables
+RUN-5. Native serve (runner/native.rs native_serve) inherits the caller's
+`_MORLOC_*`, so a serve started from inside env A carries A's hook and
+store. Native `mim run -- morloc init` sets no `MORLOC_BIN_LINK=off` and
+links into ~/.local/bin (PROV-5, see F96). Read, not reproduced.
+
+### F146 `mim start --force` stops the running server before validating
+SERVE-3. The start arm calls `clear_for_start` before `resolve_serve_spec`,
+env-var collection, the auth refusal and port selection, so a start those
+refuse has already stopped the old server (cli/mod.rs, Cmd::Start). Read,
+not reproduced.
+
+### F144 mim-only variables use the compiler's user prefix
+IFC-11, compiler ENV-1. `MORLOC_MIM_ENV`, `MORLOC_REAL_ZDOTDIR`,
+`MORLOC_RELEASE_TAG`, `MORLOC_LANG_SUPPORT`, `MORLOC_FHS_NIXPKGS` and
+`MORLOC_DEMOS_BASE` are read only by mim, yet carry the `MORLOC_` prefix the
+compiler reserves for its declared user settings; none is in env.tsv. Rename
+to `MIM_*`, or declare them in the compiler's table? `MIM_ENV_NAME` and
+`MORLOC_REAL_ZDOTDIR` are also spelled in shell templates and assets, outside
+`morloc-deps::envvars`.
+
 ### F64 Bridge resources encode "unset" as a sentinel
 `submit.resources` fields are required `i32`s, and the morloc runtime sends
 -1 for a resource the label leaves out. The meaning of each value is spread
@@ -24,7 +45,7 @@ are unused; doctor has no ABI check. "ABI" also names the interpreter-minor
 pin in `deps/abi.rs`. The field is required by serde, so a manifest
 that drops it (PROV-6 candidate c) is refused by this mim.
 
-### F14 `MORLOC_ENV` is the env name natively but `"container"` in OCI
+### F14 `_MORLOC_ENV` is the env name natively but `"container"` in OCI
 RUN-2. Is it the environment's name or only a flag? The compiler tests only
 non-emptiness. IFC-7 and the manual's variable list should then say
 which (`serve::oci_managed_markers`).
@@ -102,8 +123,8 @@ ENV-4, SERVE-3/6/7. Apptainer stays a backend, as ENV-4 says (user,
 2026-11-28); fixing it is its own work. Broken:
 image build emits Docker argv and never sets `base_sif`/`layered_sif`;
 the container probe answers Absent for an Apptainer serve; serve needs a `%startscript` mim never
-writes, and gets no read-only root, `MORLOC_IMMUTABLE` or shm size; `run`
-exports no `MORLOC_ENV`/`MORLOC_BUILD_HOOK`/`MORLOC_BIN`.
+writes, and gets no read-only root, `_MORLOC_IMMUTABLE` or shm size; `run`
+exports no `_MORLOC_ENV`/`_MORLOC_BUILD_HOOK`/`_MORLOC_BIN`.
 Also F130.
 
 ### F10 Unverified downloads
@@ -172,7 +193,7 @@ IFC-2. The envspec mim writes for `--lang` pins may carry `futhark`; IFC-2
 lists `py`, `r`, `cpp`, `rust`. The item or the writer changes. Read, not
 reproduced.
 
-### F78 morloc make with MORLOC_ENV and no hook only warns for language-only programs
+### F78 morloc make with _MORLOC_ENV and no hook only warns for language-only programs
 IFC-7. The compiler's `runSync` throws only when the program declares
 package deps (`requireHook = declaresDeps`); a program with pools and no
 deps builds with no provisioning. Compiler side. Read, not reproduced.
@@ -207,9 +228,9 @@ pixi with no conflict check. Read, not reproduced.
 
 ### F86 Serves and frozen images never run the hook under the immutable mark
 DEP-10, IFC-3. The hook now refuses, before writing, a sync under
-MORLOC_IMMUTABLE that would solve or needs a binding rebuilt. But mim never
+_MORLOC_IMMUTABLE that would solve or needs a binding rebuilt. But mim never
 sets the mark together with the hook: serves and frozen images export no
-MORLOC_ENV/MORLOC_BUILD_HOOK, so a `morloc make` there builds with no
+_MORLOC_ENV/_MORLOC_BUILD_HOOK, so a `morloc make` there builds with no
 provisioning instead of being refused. IFC-3's "editable honored only where
 not immutable" is then moot: any new local is a world change and refused.
 Once the hook does run there, a world whose solve record is gone and whose
@@ -255,7 +276,9 @@ reproduced.
 ### F101 Apptainer forwards the whole host environment
 RUN-5. `build_apptainer_args` and `serve_apptainer_instance` emit no
 `--cleanenv`, so every host variable crosses into apptainer runs, shells and
-serves. Also unclear: a one-shot `--flagfile` replaces the env's flag file.
+serves, including the caller's `_MORLOC_*`, `MORLOC_RUNTIME_DIR`,
+`MORLOC_MCP_TOKEN` and `MORLOC_EVAL_AUTH` (a build in env A can run env N's
+hook). Also unclear: a one-shot `--flagfile` replaces the env's flag file.
 Read, not reproduced.
 
 ### F104 The in-env solve's CONDA_SSL_VERIFY is scrubbed
@@ -325,7 +348,7 @@ and `morloc make` inside the container, where only the cwd is mounted (at
 /work). Read (cli/mod.rs install arm).
 
 ### F135 An Apptainer serve is not immutable
-`serve_apptainer_instance` sets no `MORLOC_IMMUTABLE`, no home mount, no
+`serve_apptainer_instance` sets no `_MORLOC_IMMUTABLE`, no home mount, no
 read-only root and no shm size, so a build in a served env may provision
 into the live runtime. SERVE-6; part of F8. Read.
 

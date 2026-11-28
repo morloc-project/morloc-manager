@@ -114,7 +114,7 @@ fn native_capture_command(
         activation_path(&runtime.activation_env),
     );
     apply_activation(&mut cmd, &runtime.activation_env);
-    cmd.env("MORLOC_HOME", data_dir.to_string_lossy().to_string());
+    cmd.env(crate::envvars::HOME, data_dir.to_string_lossy().to_string());
     Ok(cmd)
 }
 

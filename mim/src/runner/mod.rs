@@ -101,6 +101,7 @@ pub fn run_in_env(
         Some(t) => t,
         None => environment::resolve_default_environment()?,
     };
+    environment::require_built(&name, &ec)?;
     let env = ResolvedEnv { name, scope, ec };
     runner_for(&env.ec).run(&env, &req)
 }

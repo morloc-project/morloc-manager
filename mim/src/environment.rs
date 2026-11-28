@@ -121,6 +121,16 @@ pub fn validate_env_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// PROV-11: refuse to launch an environment that must be rebuilt first.
+pub fn require_built(name: &str, ec: &EnvironmentConfig) -> Result<()> {
+    match &ec.rebuild_required {
+        None => Ok(()),
+        Some(why) => Err(ManagerError::EnvError(format!(
+            "environment '{name}' {why}; rebuild it with `mim update --env {name}`"
+        ))),
+    }
+}
+
 /// An environment name as an image repository component, which must be
 /// lowercase with single separators between alphanumeric runs. A name that
 /// needs changing gets a short hash of the original, so `Foo` and `foo` stay
@@ -844,6 +854,18 @@ pub(crate) fn images_in_use() -> HashSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PROV-11: an environment marked for rebuild is refused, naming the fix.
+    #[test]
+    fn an_environment_marked_for_rebuild_is_refused() {
+        let mut ec = EnvironmentConfig::new_backend(
+            "e".to_string(), Backend::Native, String::new(), None, None, Vec::new(), Vec::new(),
+        );
+        assert!(require_built("e", &ec).is_ok());
+        ec.rebuild_required = Some("is old".to_string());
+        let e = require_built("e", &ec).unwrap_err().to_string();
+        assert!(e.contains("is old") && e.contains("mim update --env e"), "{e}");
+    }
     use crate::test_fixtures::add_env;
     use crate::test_fixtures::write_default;
     use crate::test_fixtures::ScopeFixture;

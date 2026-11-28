@@ -112,7 +112,7 @@ pub(crate) fn native_runtime(fhs_wrapper: Option<&str>) -> NativeRuntime {
             ("PATH".to_string(), "/prefix/bin:/usr/bin".to_string()),
             ("CONDA_PREFIX".to_string(), "/prefix".to_string()),
             ("CC".to_string(), "/prefix/bin/cc".to_string()),
-            ("MORLOC_HOME".to_string(), "/from/activation".to_string()),
+            (crate::envvars::HOME.to_string(), "/from/activation".to_string()),
             ("A".to_string(), "activation".to_string()),
         ],
         manager_version: None,

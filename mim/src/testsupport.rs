@@ -118,10 +118,10 @@ fn production_lines(text: &str) -> Vec<(usize, String)> {
 }
 
 /// Compare `actual` with the golden file `testdata/<rel>`. With `MIM_BLESS`
-/// set, write `actual` there instead.
+/// on, write `actual` there instead.
 pub fn golden(rel: &str, actual: &str) {
     let path = manifest_dir().join("testdata").join(rel);
-    if std::env::var_os("MIM_BLESS").is_some() {
+    if morloc_deps::envvars::bool_var(morloc_deps::envvars::MIM_BLESS, false).unwrap_or_else(|e| panic!("{e}")) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, actual).unwrap();
         return;

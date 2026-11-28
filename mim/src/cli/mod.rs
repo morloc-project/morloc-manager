@@ -918,7 +918,7 @@ Examples:
     // -- In-environment dependency agent (hidden) --
     //
     // These run INSIDE a managed environment, not on the host. The morloc
-    // compiler invokes `mim sync ...` as its build hook (MORLOC_BUILD_HOOK points
+    // compiler invokes `mim sync ...` as its build hook (_MORLOC_BUILD_HOOK points
     // at this binary); `spec` is for a user in an entered shell. Hidden
     // because they are an internal contract with the compiler, not part of the
     // manager's user-facing surface. See `envagent`.
@@ -2415,6 +2415,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
         // ---- freeze ----
         Cmd::Freeze { env, tag, save, slim, force } => {
             let (env_name, env_scope, ec) = resolve_env_or_default(env)?;
+            environment::require_built(&env_name, &ec)?;
             if ec.is_dev() {
                 return Err(ManagerError::EnvError(format!(
                     "environment '{env_name}' is a dev environment: its behavior depends on a \
@@ -2511,6 +2512,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             // old one down first so nothing is stranded. A record with no handle is
             // still probed via the env's backend, so a container serve is not
             // silently replaced.
+            environment::require_built(&env_name, &ec)?;
             serve::state::clear_for_start(env_scope, &env_name, &ec, force, verbose)?;
             // Backend-neutral orchestration: WHAT to serve (a --mcp one-off or the
             // exposed set) + the port. One listener serves both adapters; MCP

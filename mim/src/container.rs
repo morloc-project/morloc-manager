@@ -1295,8 +1295,8 @@ mod tests {
     #[test]
     fn a_secret_variable_never_appears_on_the_engine_command_line() {
         let mut cfg = RunConfig::new("img");
-        cfg.env = vec![("MORLOC_HOME".to_string(), "/opt/morloc".to_string())];
-        cfg.secret_env = vec![("MORLOC_MCP_TOKEN".to_string(), "s3cret-value".to_string())];
+        cfg.env = vec![(crate::envvars::HOME.to_string(), "/opt/morloc".to_string())];
+        cfg.secret_env = vec![(crate::envvars::MCP_TOKEN.to_string(), "s3cret-value".to_string())];
         for engine in [ContainerEngine::Docker, ContainerEngine::Podman, ContainerEngine::Apptainer] {
             let args = build_run_args(engine, &engine_specific_run_flags(engine), &cfg);
             assert!(!args.iter().any(|a| a.contains("s3cret-value")), "{engine:?}: {args:?}");
@@ -1304,7 +1304,7 @@ mod tests {
             assert!(env.iter().any(|(_, v)| v == "s3cret-value"), "{engine:?}: {env:?}");
         }
         let docker = build_run_args(ContainerEngine::Docker, &[], &cfg);
-        assert!(docker.windows(2).any(|w| w[0] == "-e" && w[1] == "MORLOC_MCP_TOKEN"), "{docker:?}");
+        assert!(docker.windows(2).any(|w| w[0] == "-e" && w[1] == crate::envvars::MCP_TOKEN), "{docker:?}");
         assert_eq!(
             engine_process_env(ContainerEngine::Apptainer, &cfg),
             vec![
@@ -1527,7 +1527,7 @@ mod tests {
         let mut cfg = RunConfig::new("/path/to/base.sif");
         cfg.command = Some(vec!["morloc".to_string(), "--version".to_string()]);
         cfg.bind_mounts = vec![("/host/data".to_string(), "/opt/morloc".to_string())];
-        cfg.env = vec![("MORLOC_HOME".to_string(), "/opt/morloc".to_string())];
+        cfg.env = vec![(crate::envvars::HOME.to_string(), "/opt/morloc".to_string())];
         cfg.work_dir = Some("/tmp".to_string());
         let args = build_run_args(ContainerEngine::Apptainer, &[], &cfg);
         // Subcommand should be `exec` (not `run`/`shell`).

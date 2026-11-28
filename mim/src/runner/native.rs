@@ -12,7 +12,6 @@ use std::io;
 use crate::envlock::ensure_env_ids;
 use crate::shellinit::shell_prompt_setup;
 use crate::provision;
-use crate::envagent;
 use crate::runner::command_exit_code;
 use crate::serve::plan::ServeRequest;
 use crate::serve::plan::ServeOutcome;
@@ -74,12 +73,12 @@ pub(crate) fn apply_activation(cmd: &mut Command, env: &[(String, String)]) {
     }
 }
 
-/// Locate pixi WITHOUT provisioning it (never downloads): the `MORLOC_PIXI`
+/// Locate pixi WITHOUT provisioning it (never downloads): the `_MORLOC_PIXI`
 /// override if it names a file, else the provisioned `<data_dir>/bin/pixi`.
 /// `None` if it isn't provisioned yet. Used by `info` and by doctor so neither
 /// triggers a download (unlike `provision::provision_pixi`).
 pub(crate) fn locate_pixi(scope: Scope) -> Option<std::path::PathBuf> {
-    std::env::var("MORLOC_PIXI")
+    std::env::var(crate::envvars::PIXI)
         .ok()
         .filter(|p| !p.is_empty())
         .map(std::path::PathBuf::from)
@@ -91,12 +90,12 @@ pub(crate) fn locate_pixi(scope: Scope) -> Option<std::path::PathBuf> {
 }
 
 /// The managed-environment marker trio the compiler's build hook depends on,
-/// ALWAYS produced together so they cannot drift apart: MORLOC_ENV (the gate
-/// `morloc make`'s dependency callback checks), MORLOC_BUILD_HOOK (the mim agent it
-/// runs as `mim sync ...` to provision dependencies), and MORLOC_BIN (the env's
+/// ALWAYS produced together so they cannot drift apart: _MORLOC_ENV (the gate
+/// `morloc make`'s dependency callback checks), _MORLOC_BUILD_HOOK (the mim agent it
+/// runs as `mim sync ...` to provision dependencies), and _MORLOC_BIN (the env's
 /// compiler, so the agent's reverse `morloc lang-support` resolves without PATH).
 /// Every site that marks a process as running inside a managed environment uses
-/// this, so the invariant "MORLOC_ENV set => hook and bin set" holds by
+/// this, so the invariant "_MORLOC_ENV set => hook and bin set" holds by
 /// construction rather than by remembering three vars at each call site.
 pub(crate) fn managed_env_vars(
     env_name: &str,
@@ -105,11 +104,12 @@ pub(crate) fn managed_env_vars(
     build_hook: &std::path::Path,
 ) -> Vec<(String, String)> {
     vec![
-        ("MORLOC_ENV".to_string(), env_name.to_string()),
+        (crate::envvars::ENV.to_string(), env_name.to_string()),
         // DEP-11: the store the build hook syncs into, whatever MORLOC_STATE is.
-        ("MORLOC_ENV_STORE".to_string(), store.display().to_string()),
-        ("MORLOC_BUILD_HOOK".to_string(), build_hook.display().to_string()),
-        ("MORLOC_BIN".to_string(), morloc_bin.display().to_string()),
+        (crate::envvars::ENV_STORE.to_string(), store.display().to_string()),
+        (crate::envvars::BUILD_HOOK.to_string(), build_hook.display().to_string()),
+        (crate::envvars::BIN.to_string(), morloc_bin.display().to_string()),
+        (crate::envvars::ENV_CONTRACT.to_string(), morloc_deps::version::ENV_MAJOR.to_string()),
     ]
 }
 
@@ -206,7 +206,6 @@ fn native_run_command(
     hook: &std::path::Path,
     pixi: Option<&std::path::Path>,
 ) -> Result<Command> {
-    let mh = data_dir.to_string_lossy().to_string();
 
     // On NixOS every conda/glibc binary runs inside the env's FHS sandbox; the
     // whole process subtree (the nexus and the pools it forks) shares one sandbox
@@ -238,33 +237,37 @@ fn native_run_command(
         native_command(fhs_w, std::path::Path::new(program), &rest_os, cwd, fhs_path)
     };
 
-    // Inherited environ + captured toolchain activation + MORLOC_HOME, then the
+    // Inherited environ + captured toolchain activation + mim's exports, then the
     // caller's `--env` overrides last so `-e KEY=VAL` always wins.
     apply_activation(&mut cmd, &runtime.activation_env);
-    cmd.env("MORLOC_HOME", &mh);
-    // Managed-env markers, set as a UNIT (see `managed_env_vars`) so the compiler
-    // never sees MORLOC_ENV without a resolvable build hook. MORLOC_ENV is the gate
-    // the dependency callback checks -- set ONLY inside a managed environment, so a
-    // bare host `morloc make` never triggers a sync. The build hook is mim itself
-    // (`mim sync ...`); natively that is the running executable, so the agent is
-    // coherent with the manager by construction. MORLOC_BIN is this env's compiler.
-    let morloc_bin = runtime
-        .morloc_bin
-        .clone()
-        .unwrap_or_else(|| std::path::PathBuf::from("morloc"));
-    for (k, v) in managed_env_vars(env_name, data_dir, &morloc_bin, hook) {
+    for (k, v) in native_exports(env_name, data_dir, runtime, hook, pixi) {
         cmd.env(k, v);
-    }
-    // RUN-6: a `morloc init` run inside the environment holds its tools to the
-    // environment's prefix, as the one mim runs at materialize does.
-    cmd.env(envagent::ENV_STRICT_CONDA, "1");
-    if let Some(pixi) = pixi {
-        cmd.env("MORLOC_PIXI", pixi);
     }
     for (k, v) in user_env {
         cmd.env(k, v);
     }
     Ok(cmd)
+}
+
+/// What a native `run` or `shell` exports, besides the activation and the
+/// caller's `-e`: MORLOC_HOME, the managed-env markers as a unit (the
+/// compiler never sees _MORLOC_ENV without a hook), RUN-6's strict conda and
+/// the pixi binary.
+pub(crate) fn native_exports(
+    env_name: &str,
+    data_dir: &std::path::Path,
+    runtime: &NativeRuntime,
+    hook: &std::path::Path,
+    pixi: Option<&std::path::Path>,
+) -> Vec<(String, String)> {
+    let morloc_bin = runtime.morloc_bin.clone().unwrap_or_else(|| std::path::PathBuf::from("morloc"));
+    let mut v = vec![(crate::envvars::HOME.to_string(), data_dir.display().to_string())];
+    v.extend(managed_env_vars(env_name, data_dir, &morloc_bin, hook));
+    v.push((crate::envvars::STRICT_CONDA.to_string(), crate::envvars::ON.to_string()));
+    if let Some(pixi) = pixi {
+        v.push((crate::envvars::PIXI.to_string(), pixi.display().to_string()));
+    }
+    v
 }
 
 /// Native-backend serve launch (behind `NativeRunner::serve`). Spawns the
@@ -369,13 +372,13 @@ fn native_serve(
         fhs_w, &program, &args_os, &data_dir, activation_path(&runtime.activation_env),
     );
     apply_activation(&mut cmd, &runtime.activation_env);
-    cmd.env("MORLOC_HOME", &mh);
+    cmd.env(crate::envvars::HOME, &mh);
     for (k, v) in user_env {
         cmd.env(k, v);
     }
     scrub_serve_auth(&mut cmd);
     if let Some(t) = &token {
-        cmd.env("MORLOC_MCP_TOKEN", t);
+        cmd.env(crate::envvars::MCP_TOKEN, t);
     }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::from(log))
@@ -498,6 +501,7 @@ mod tests {
         out.push_str(&format!("== shell (bash, no pixi)\n{}\n", command_text(&cmd, data.path())));
         crate::testsupport::golden("launch/native-run.txt", &out);
     }
+
     use crate::paths;
     use crate::paths::base_mounts;
 
@@ -528,6 +532,7 @@ mod tests {
                 cert_fingerprints: Vec::new(),
                 mount_home: None,
                 arch: None,
+                rebuild_required: None,
             },
         }
     }
@@ -626,11 +631,11 @@ mod tests {
     fn managed_launches_name_the_environments_store() {
         let data_dir = std::path::Path::new("/data/environments/e");
         let native = managed_env_vars("e", data_dir, std::path::Path::new("morloc"), std::path::Path::new("mim"));
-        assert!(native.contains(&("MORLOC_ENV_STORE".to_string(), data_dir.display().to_string())), "{native:?}");
+        assert!(native.contains(&(crate::envvars::ENV_STORE.to_string(), data_dir.display().to_string())), "{native:?}");
 
         let oci = paths::oci_managed_markers();
         assert!(
-            oci.contains(&("MORLOC_ENV_STORE".to_string(), paths::CONTAINER_MORLOC_STATE.to_string())),
+            oci.contains(&(crate::envvars::ENV_STORE.to_string(), paths::CONTAINER_MORLOC_STATE.to_string())),
             "{oci:?}"
         );
         // The container's store is the data dir mounted there.

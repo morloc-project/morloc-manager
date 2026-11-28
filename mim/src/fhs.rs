@@ -160,7 +160,7 @@ pub fn ensure_fhs_wrapper(trust: &crate::provision::Trust, scope: Scope) -> Resu
     let wrapper = wrapper_path(scope);
     let nix_file = dir.join("fhs.nix");
     let nixpkgs_url =
-        std::env::var("MORLOC_FHS_NIXPKGS").unwrap_or_else(|_| DEFAULT_NIXPKGS_URL.to_string());
+        crate::envvars::var(crate::envvars::FHS_NIXPKGS).unwrap_or_else(|| DEFAULT_NIXPKGS_URL.to_string());
     // Resolve the host terminfo symlink to its /nix/store realpath at generation
     // time (a system-generation change alters it -> the expression changes -> the
     // sandbox rebuilds). Absent/unresolvable -> the sandbox's own ncurses set only.
