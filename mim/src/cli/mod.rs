@@ -2708,6 +2708,12 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             if changes_env {
                 require_env_writable(env_scope, &env_name, "`mim modify`")?;
             }
+            // The machine-wide default is root's to change; checked after every
+            // other validation, so a request that is wrong anyway says why, and
+            // before any change runs.
+            if system {
+                check_system_write_access()?;
+            }
             // `modify` rebuilds at the environment's CURRENT version, so a rebuild
             // needs one to exist. Resolve it here, before the first side effect.
             // The rollback below covers only a failed `rematerialize_env`, so a
@@ -2754,9 +2760,6 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             //    (local) by default, machine-wide with --system (root).
             if set_default {
                 let write_scope = if system { Scope::System } else { Scope::Local };
-                if system {
-                    check_system_write_access()?;
-                }
                 environment::set_default_environment(&env_name, write_scope)?;
                 if system {
                     eprintln!("Set '{env_name}' as the system default environment.");
@@ -2766,9 +2769,6 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             }
             if unset_default {
                 let write_scope = if system { Scope::System } else { Scope::Local };
-                if system {
-                    check_system_write_access()?;
-                }
                 environment::clear_default_environment(write_scope)?;
                 if system {
                     eprintln!("'{env_name}' is no longer the system default environment.");
@@ -4321,6 +4321,26 @@ mod tests {
     fn dispatch_args(args: &[&str]) -> Result<()> {
         let cli = Cli::try_parse_from(args).unwrap();
         dispatch(false, false, cli.command.unwrap())
+    }
+
+    /// A `modify` the caller cannot finish is refused before it changes
+    /// anything: clearing the machine-wide default needs root, so the rename asked for
+    /// with it does not happen either.
+    #[test]
+    fn modify_refuses_clearing_the_system_default_before_renaming() {
+        if running_as_root() {
+            return;
+        }
+        let f = ScopeFixture::new(false);
+        // F16: a system default names an environment by name, local first.
+        crate::test_fixtures::write_default(Scope::System, Some("l"));
+        f.chmod_system(0o555);
+        crate::test_fixtures::add_env(Scope::Local, "l");
+        let err = dispatch_args(&["mim", "modify", "--env", "l", "--env-name", "m", "--unset-default", "--system"])
+            .unwrap_err();
+        assert!(matches!(err, ManagerError::ConfigPermissionDenied(_)), "{err}");
+        assert!(cfg::env_config_dir(Scope::Local, "l").exists(), "the environment was renamed");
+        assert!(!cfg::env_config_dir(Scope::Local, "m").exists());
     }
 
     /// A dev environment needs docker or podman; asked for one on another

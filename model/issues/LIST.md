@@ -310,10 +310,6 @@ For a compiler without `bindings_check` (IFC-10), `abi::shim_defects`
 cpython-313t binding passes against a regular 3.13. Compilers with the
 check are judged by the compiler.
 
-### F122 `modify` checks root for `--system` defaults after renaming
-`modify --env-name y --set-default --system` as non-root renames the env
-(and writes certs), then fails `check_system_write_access`. Read.
-
 ### F128 The SELinux relabel guard blocks only `/`, `/tmp`, `/var/tmp`
 `selinux::is_unsafe_system_path`; `/etc`, `/usr`, `/var`, `/home` pass, and
 `normalize` does not resolve `..`. `mim run` from `/etc` on an enforcing

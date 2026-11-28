@@ -35,7 +35,7 @@ impl ScopeFixture {
         f
     }
 
-    fn chmod_system(&self, mode: u32) {
+    pub(crate) fn chmod_system(&self, mode: u32) {
         use std::os::unix::fs::PermissionsExt;
         fn walk(p: &std::path::Path, mode: u32) {
             if p.is_dir() {
