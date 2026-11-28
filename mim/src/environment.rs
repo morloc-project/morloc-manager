@@ -21,6 +21,29 @@ use crate::environment;
 // ======================================================================
 
 
+/// The environments `mim ls` lists: each scope asked for, with the remnants
+/// a failed `new` left in it (ENV-2).
+pub struct ListReport {
+    pub local: Vec<EnvInfo>,
+    pub system: Vec<EnvInfo>,
+    pub local_remnants: Vec<(String, crate::creating::Remnant)>,
+    pub system_remnants: Vec<(String, crate::creating::Remnant)>,
+}
+
+/// The environments of the local and system scopes, each only if asked for.
+pub fn list_report(local: bool, system: bool) -> ListReport {
+    let envs = |show: bool, scope: Scope| {
+        if show { list_environments(scope, default_in(scope).as_deref()) } else { Vec::new() }
+    };
+    let remnants = |show: bool, scope: Scope| if show { crate::creating::list_remnants(scope) } else { Vec::new() };
+    ListReport {
+        local: envs(local, Scope::Local),
+        system: envs(system, Scope::System),
+        local_remnants: remnants(local, Scope::Local),
+        system_remnants: remnants(system, Scope::System),
+    }
+}
+
 /// Info returned by list_environments.
 #[derive(Serialize)]
 pub struct EnvInfo {

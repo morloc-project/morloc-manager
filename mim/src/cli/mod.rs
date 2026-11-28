@@ -1821,85 +1821,8 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
 
         // ---- ls ----
         Cmd::Ls { system, local } => {
-            let show_local = !system || local;
-            let show_system = !local || system;
-
-            let local_envs = if show_local {
-                environment::list_environments(Scope::Local, environment::default_in(Scope::Local).as_deref())
-            } else {
-                Vec::new()
-            };
-            let system_envs = if show_system {
-                environment::list_environments(Scope::System, environment::default_in(Scope::System).as_deref())
-            } else {
-                Vec::new()
-            };
-            // ENV-2: remnants of a failed `new`, by scope.
-            let scan = |show: bool, scope: Scope| if show { creating::list_remnants(scope) } else { Vec::new() };
-            let (local_rem, system_rem) = (scan(show_local, Scope::Local), scan(show_system, Scope::System));
-            let names = |v: &[(String, creating::Remnant)]| -> Vec<String> { v.iter().map(|(n, _)| n.clone()).collect() };
-            let described = |v: &[(String, creating::Remnant)]| -> Vec<String> {
-                v.iter()
-                    .map(|(n, r)| match r {
-                        creating::Remnant::Busy => format!("{n} (being created)"),
-                        creating::Remnant::Unreadable => format!("{n} (left by a `mim new`; cannot inspect)"),
-                        _ => format!("{n} (incomplete; `mim rm {n}` removes it)"),
-                    })
-                    .collect()
-            };
-            let (local_remnants, system_remnants) = (described(&local_rem), described(&system_rem));
-
-            if json {
-                #[derive(serde::Serialize)]
-                struct LsOutput {
-                    local: Vec<environment::EnvInfo>,
-                    system: Vec<environment::EnvInfo>,
-                    #[serde(skip_serializing_if = "Vec::is_empty")]
-                    local_incomplete: Vec<String>,
-                    #[serde(skip_serializing_if = "Vec::is_empty")]
-                    system_incomplete: Vec<String>,
-                }
-                let output = LsOutput {
-                    local: local_envs,
-                    system: system_envs,
-                    local_incomplete: names(&local_rem),
-                    system_incomplete: names(&system_rem),
-                };
-                println!("{}", serde_json::to_string_pretty(&output).unwrap());
-            } else {
-                let total = local_envs.len() + system_envs.len();
-                if !local_envs.is_empty() {
-                    println!("Local environments:");
-                    for e in &local_envs {
-                        let default_mark = if e.is_default { " (default)" } else { "" };
-                        let ver_mark = env_version_marker(e);
-                        println!("  {}{}{}", e.name, ver_mark, default_mark);
-                    }
-                }
-                if !system_envs.is_empty() {
-                    if !local_envs.is_empty() {
-                        println!();
-                    }
-                    println!("System environments:");
-                    for e in &system_envs {
-                        let default_mark = if e.is_default { " (default)" } else { "" };
-                        let ver_mark = env_version_marker(e);
-                        println!("  {}{}{}", e.name, ver_mark, default_mark);
-                    }
-                }
-                for (label, list) in [("Local", &local_remnants), ("System", &system_remnants)] {
-                    if !list.is_empty() {
-                        println!();
-                        println!("{label} remnants of a failed `mim new`:");
-                        for r in list {
-                            println!("  {r}");
-                        }
-                    }
-                }
-                if total == 0 && local_remnants.is_empty() && system_remnants.is_empty() {
-                    println!("No environments found. Create one with: mim new");
-                }
-            }
+            let report = environment::list_report(!system || local, !local || system);
+            print!("{}", if json { render::ls_json(&report) } else { render::ls_text(&report) });
             Ok(())
         }
 

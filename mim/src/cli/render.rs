@@ -3,6 +3,9 @@
 use crate::config as cfg;
 use crate::environment::installed_program_names;
 use crate::types::{*};
+use crate::environment;
+use crate::creating;
+use crate::cli::info::env_version_marker;
 
 /// Post-rebuild banner, shared by `update` and `modify` so the two never drift.
 /// Takes only the backend flag (not the whole config) so it cannot grow a read
@@ -107,9 +110,112 @@ fn build_http_mcp_config(
     serde_json::json!({ "mcpServers": serde_json::Value::Object(servers) })
 }
 
+/// `mim ls --json`.
+pub(crate) fn ls_json(r: &environment::ListReport) -> String {
+    #[derive(serde::Serialize)]
+    struct LsOutput<'a> {
+        local: &'a [environment::EnvInfo],
+        system: &'a [environment::EnvInfo],
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        local_incomplete: Vec<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        system_incomplete: Vec<String>,
+    }
+    let names = |v: &[(String, creating::Remnant)]| -> Vec<String> { v.iter().map(|(n, _)| n.clone()).collect() };
+    let output = LsOutput {
+        local: &r.local,
+        system: &r.system,
+        local_incomplete: names(&r.local_remnants),
+        system_incomplete: names(&r.system_remnants),
+    };
+    format!("{}\n", serde_json::to_string_pretty(&output).unwrap())
+}
+
+/// `mim ls`.
+pub(crate) fn ls_text(r: &environment::ListReport) -> String {
+    let described = |v: &[(String, creating::Remnant)]| -> Vec<String> {
+        v.iter()
+            .map(|(n, r)| match r {
+                creating::Remnant::Busy => format!("{n} (being created)"),
+                creating::Remnant::Unreadable => format!("{n} (left by a `mim new`; cannot inspect)"),
+                _ => format!("{n} (incomplete; `mim rm {n}` removes it)"),
+            })
+            .collect()
+    };
+    let (local_remnants, system_remnants) = (described(&r.local_remnants), described(&r.system_remnants));
+    let mut out = String::new();
+    let mut line = |s: String| {
+        out.push_str(&s);
+        out.push('\n');
+    };
+    for (heading, envs, first) in [("Local environments:", &r.local, true), ("System environments:", &r.system, false)] {
+        if envs.is_empty() {
+            continue;
+        }
+        if !first && !r.local.is_empty() {
+            line(String::new());
+        }
+        line(heading.to_string());
+        for e in envs {
+            let default_mark = if e.is_default { " (default)" } else { "" };
+            line(format!("  {}{}{}", e.name, env_version_marker(e), default_mark));
+        }
+    }
+    for (label, list) in [("Local", &local_remnants), ("System", &system_remnants)] {
+        if !list.is_empty() {
+            line(String::new());
+            line(format!("{label} remnants of a failed `mim new`:"));
+            for r in list {
+                line(format!("  {r}"));
+            }
+        }
+    }
+    if r.local.len() + r.system.len() == 0 && local_remnants.is_empty() && system_remnants.is_empty() {
+        line("No environments found. Create one with: mim new".to_string());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn info(name: &str, version: Option<Version>, is_default: bool, is_dev: bool) -> environment::EnvInfo {
+        environment::EnvInfo { name: name.to_string(), morloc_version: version, is_default, is_dev, arch: None }
+    }
+
+    /// `mim ls`, as text and as JSON, for environments of every kind, the
+    /// remnants of every kind of failed `new`, and an empty listing.
+    #[test]
+    fn ls_output_is_unchanged() {
+        let full = environment::ListReport {
+            local: vec![info("a", Some(Version::new(0, 98, 1)), true, false), info("d", Some(Version::new(0, 96, 0)), false, true)],
+            system: vec![info("s", None, false, false)],
+            local_remnants: vec![
+                ("b".to_string(), creating::Remnant::Incomplete),
+                ("c".to_string(), creating::Remnant::Busy),
+                ("e".to_string(), creating::Remnant::Unreadable),
+            ],
+            system_remnants: vec![("t".to_string(), creating::Remnant::Unmarked)],
+        };
+        let system_only = environment::ListReport {
+            local: Vec::new(),
+            system: vec![info("s", Some(Version::new(1, 0, 0)), true, false)],
+            local_remnants: Vec::new(),
+            system_remnants: Vec::new(),
+        };
+        let empty = environment::ListReport {
+            local: Vec::new(),
+            system: Vec::new(),
+            local_remnants: Vec::new(),
+            system_remnants: Vec::new(),
+        };
+        let mut out = String::new();
+        for (title, r) in [("full", &full), ("system only", &system_only), ("empty", &empty)] {
+            out.push_str(&format!("== {title}: text\n{}== {title}: json\n{}\n", ls_text(r), ls_json(r)));
+        }
+        crate::testsupport::golden("output/ls.txt", &out);
+    }
 
     #[test]
     fn http_mcp_config_loopback_has_no_headers() {

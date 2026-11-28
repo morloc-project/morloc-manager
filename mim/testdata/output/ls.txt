@@ -1,0 +1,73 @@
+== full: text
+Local environments:
+  a [0.98.1] (default)
+  d [dev, stdlib 0.96.0]
+
+System environments:
+  s
+
+Local remnants of a failed `mim new`:
+  b (incomplete; `mim rm b` removes it)
+  c (being created)
+  e (left by a `mim new`; cannot inspect)
+
+System remnants of a failed `mim new`:
+  t (incomplete; `mim rm t` removes it)
+== full: json
+{
+  "local": [
+    {
+      "name": "a",
+      "morloc_version": "0.98.1",
+      "is_default": true,
+      "is_dev": false
+    },
+    {
+      "name": "d",
+      "morloc_version": "0.96.0",
+      "is_default": false,
+      "is_dev": true
+    }
+  ],
+  "system": [
+    {
+      "name": "s",
+      "morloc_version": null,
+      "is_default": false,
+      "is_dev": false
+    }
+  ],
+  "local_incomplete": [
+    "b",
+    "c",
+    "e"
+  ],
+  "system_incomplete": [
+    "t"
+  ]
+}
+
+== system only: text
+System environments:
+  s [1.0.0] (default)
+== system only: json
+{
+  "local": [],
+  "system": [
+    {
+      "name": "s",
+      "morloc_version": "1.0.0",
+      "is_default": true,
+      "is_dev": false
+    }
+  ]
+}
+
+== empty: text
+No environments found. Create one with: mim new
+== empty: json
+{
+  "local": [],
+  "system": []
+}
+
