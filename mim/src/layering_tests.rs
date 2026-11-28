@@ -390,3 +390,72 @@ fn output_sites_are_counted_in_code_only() {
     let code = code_only("println!(\"a\"); // eprintln!(\"b\")\nlet s = \"print!\"; my_print!(x); std::process::exit(1);\nwriteln!(io::stderr(), \"c\");\n");
     assert_eq!(output_sites(&code), 3);
 }
+
+/// Whether a quoted run in `line` has a word, six or more spaces, then
+/// another word: the trace of a `\` line continuation lost when a message
+/// was rewrapped, which leaves the next line's indentation mid-sentence.
+fn has_lost_continuation(line: &str) -> bool {
+    let mut quoted: Vec<String> = Vec::new();
+    let mut cur: Option<String> = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match (c, cur.as_mut()) {
+            ('\\', Some(q)) => {
+                q.push(c);
+                if let Some(n) = chars.next() {
+                    q.push(n);
+                }
+            }
+            ('"', Some(_)) => quoted.extend(cur.take()),
+            ('"', None) => cur = Some(String::new()),
+            (_, Some(q)) => q.push(c),
+            (_, None) => {}
+        }
+    }
+    for segment in &quoted {
+        let b = segment.as_bytes();
+        let mut k = 0;
+        while k < b.len() {
+            if b[k] == b' ' {
+                let start = k;
+                while k < b.len() && b[k] == b' ' {
+                    k += 1;
+                }
+                let before = start.checked_sub(1).map(|j| b[j]);
+                let after = b.get(k).copied();
+                let wordish = |c: Option<u8>| {
+                    c.is_some_and(|c| c.is_ascii_lowercase() || matches!(c, b',' | b'.' | b'(' | b')' | b'\''))
+                };
+                if k - start >= 6 && wordish(before) && wordish(after) {
+                    return true;
+                }
+            } else {
+                k += 1;
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn no_message_has_a_lost_line_continuation() {
+    let mut offenders = Vec::new();
+    for (path, lines) in production_sources() {
+        for (n, line) in lines {
+            if has_lost_continuation(&line) {
+                offenders.push(format!("{}:{n}: {}", src_relative(&path), line.trim()));
+            }
+        }
+    }
+    assert!(offenders.is_empty(), "{offenders:#?}");
+}
+
+#[test]
+fn a_lost_continuation_is_told_from_alignment() {
+    assert!(has_lost_continuation(r#"format!("cannot be removed. While              it is there")"#));
+    assert!(!has_lost_continuation(r#"println!("  Runtime:      {}", x)"#));
+    assert!(!has_lost_continuation(r#"println!("Mode:      dev (compiler built from source)")"#));
+    assert!(has_lost_continuation(r#"format!("left at '{}'              cannot be removed")"#));
+    assert!(!has_lost_continuation(r#"println!("    {label:<6}      {}", flags)"#));
+    assert!(has_lost_continuation(r#"format!("a \"quoted\" word      and the rest")"#));
+}

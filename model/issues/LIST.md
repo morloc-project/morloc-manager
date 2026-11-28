@@ -329,9 +329,6 @@ The dev branch of `rematerialize_world` returns before the call the native
 and release-container branches make, so the agent can fast-path onto a
 prefix missing deps. Read.
 
-### F126 Two `retire_host_prefix` messages contain runs of spaces
-A lost `\` line continuation leaves ~14 spaces mid-sentence. Read.
-
 ### F128 The SELinux relabel guard blocks only `/`, `/tmp`, `/var/tmp`
 `selinux::is_unsafe_system_path`; `/etc`, `/usr`, `/var`, `/home` pass, and
 `normalize` does not resolve `..`. `mim run` from `/etc` on an enforcing

@@ -314,7 +314,10 @@ fn retire_host_prefix(pixi_dir: &std::path::Path) -> Result<()> {
     }
     std::fs::remove_dir_all(&meta).map_err(|e| {
         ManagerError::EnvError(format!(
-            "the conda prefix an older mim left at '{}' cannot be removed ({e}). While              it is there this environment reports the toolchain it replaced rather than              the one it now runs, so the update stops here: remove that directory and              run it again.",
+            "the conda prefix an older mim left at '{}' cannot be removed ({e}). While \
+             it is there this environment reports the toolchain it replaced rather than \
+             the one it now runs, so the update stops here: remove that directory and \
+             run it again.",
             prefix.display()
         ))
     })?;
@@ -324,7 +327,8 @@ fn retire_host_prefix(pixi_dir: &std::path::Path) -> Result<()> {
             prefix.display()
         ),
         Err(e) => eprintln!(
-            "Warning: the conda prefix an older mim left at '{}' is inert but could not              be reclaimed ({e}). It can be deleted by hand.",
+            "Warning: the conda prefix an older mim left at '{}' is inert but could not \
+             be reclaimed ({e}). It can be deleted by hand.",
             prefix.display()
         ),
     }
