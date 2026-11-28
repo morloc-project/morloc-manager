@@ -46,8 +46,7 @@ use crate::inputs::{
     read_package_file, read_snapshot_files, remove_snapshot_files, validate_snapshot_removals,
 };
 use crate::materialize::{
-    clear_materialized_marker, forget_agent_solve, gate_module_compat, rematerialize_env,
-    reset_for_reinit, restore_pixi_files, snapshot_pixi_files,
+    forget_agent_solve, rematerialize_env, restore_pixi_files, snapshot_pixi_files, update_environment, UpdateRequest,
 };
 use crate::paths::resolve_mount_home;
 use crate::provision::{current_version_tag, require_current_version};
@@ -1786,51 +1785,9 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 check_system_write_access()?;
             }
 
-            // A local-runtime env's compiler version tracks its adopted binary; there
-            // is no release to move to. A bare `update` (re-adopt the rebuilt binary)
-            // is fine and flows through rematerialize_env below, but an explicit
-            // version move is rejected.
-            if ec.is_local_runtime() && (latest || morloc_version.is_some()) {
-                return Err(ManagerError::EnvError(format!(
-                    "environment '{env_name}' uses a local runtime (--local-runtime); its \
-                     morloc version tracks the adopted binary and cannot be moved to a \
-                     release. Rebuild morloc, then run `mim update --env \
-                     {env_name}` (no version) to re-adopt it."
-                )));
-            }
-
-            // Version policy: --latest -> newest release; --morloc-version V -> V;
-            // otherwise keep the env's current recorded version (error if none).
-            let requested: Option<String> = if latest {
-                None // None => resolve_release_tag() => newest release
-            } else {
-                match morloc_version {
-                    Some(v) => Some(v),
-                    None => Some(require_current_version(&ec, &env_name)?),
-                }
-            };
-
-            // Refuse (env untouched) if the target compiler breaks an installed
-            // module's morloc-version. Reuse any concrete version it resolved so
-            // the gate and the rebuild cannot disagree on a "latest" target.
-            let requested =
-                gate_module_compat(env_scope, &env_name, &requested, ignore_module_compat)?
-                    .or(requested);
-
-            // --reinit repairs a stale/half-built env: everything derived from the
-            // inputs goes, so materialization solves and builds it all again. A
-            // one-shot build flag is a request for a build, not for whatever the
-            // marker says about the last one.
-            // DEP-4
-            let lock = adopted_env_lock(&cfg::env_data_dir(env_scope, &env_name))?;
-            if reinit {
-                reset_for_reinit(&lock, env_scope, &env_name, &ec)?;
-            } else if !engine_arg.is_empty() {
-                clear_materialized_marker(env_scope, &env_name, &ec);
-            }
-
-            rematerialize_env(&lock, env_scope, &env_name, &[], requested, &engine_arg, verbose)?;
-            drop(lock);
+            let request =
+                UpdateRequest { morloc_version, latest, reinit, ignore_module_compat, engine_args: engine_arg };
+            update_environment(env_scope, &env_name, &ec, &request, verbose)?;
             report_rematerialized(ec.backend.is_native(), &env_name);
             // Surface a broken conda extra (unresolved shared libs) LOUDLY now,
             // rather than leaving it to be discovered by running the tool.

@@ -257,6 +257,56 @@ fn discard_derived_state(
     Ok(())
 }
 
+/// What `update` is asked to do. With neither `latest` nor `morloc_version`
+/// the environment keeps its version.
+pub(crate) struct UpdateRequest {
+    pub morloc_version: Option<String>,
+    pub latest: bool,
+    pub reinit: bool,
+    pub ignore_module_compat: bool,
+    pub engine_args: Vec<String>,
+}
+
+/// `update`: rebuild environment `name`, moving its morloc version as
+/// `req` asks, after refusing a target an installed module cannot use.
+pub(crate) fn update_environment(
+    scope: Scope,
+    name: &str,
+    ec: &EnvironmentConfig,
+    req: &UpdateRequest,
+    verbose: bool,
+) -> Result<()> {
+    // A local-runtime env's version tracks its adopted binary; a bare update
+    // re-adopts the rebuilt binary.
+    if ec.is_local_runtime() && (req.latest || req.morloc_version.is_some()) {
+        return Err(ManagerError::EnvError(format!(
+            "environment '{name}' uses a local runtime (--local-runtime); its \
+             morloc version tracks the adopted binary and cannot be moved to a \
+             release. Rebuild morloc, then run `mim update --env \
+             {name}` (no version) to re-adopt it."
+        )));
+    }
+    // None is the newest release.
+    let requested = match (&req.morloc_version, req.latest) {
+        (_, true) => None,
+        (Some(v), false) => Some(v.clone()),
+        (None, false) => Some(provision::require_current_version(ec, name)?),
+    };
+    // The gate's resolved version is the one rebuilt, so the two cannot
+    // disagree on a "latest" target.
+    let requested = gate_module_compat(scope, name, &requested, req.ignore_module_compat)?.or(requested);
+    // DEP-4
+    let lock = crate::envlock::adopted_env_lock(&cfg::env_data_dir(scope, name))?;
+    // --reinit rebuilds everything derived from the inputs; a one-shot build
+    // flag asks for a build whatever the marker says of the last one.
+    if req.reinit {
+        reset_for_reinit(&lock, scope, name, ec)?;
+    } else if !req.engine_args.is_empty() {
+        clear_materialized_marker(scope, name, ec);
+    }
+    rematerialize_env(&lock, scope, name, &[], requested, &req.engine_args, verbose)
+}
+
 /// Re-solve and re-materialize an environment from the union of every installed
 /// program's envspec (`gather_env_specs`) plus any `extra_specs` not yet on disk
 /// -- e.g. the dry envspec of a program about to be installed. Shared by
@@ -625,4 +675,29 @@ mod tests {
         assert!(err.to_string().contains("cannot tell"), "{err}");
     }
 
+
+    /// `update` refuses, before building anything, to move a local-runtime
+    /// env to a release, and to keep a version an env does not record.
+    #[test]
+    fn update_refuses_a_version_it_cannot_target() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        let req = |latest, version: Option<&str>| UpdateRequest {
+            morloc_version: version.map(str::to_string),
+            latest,
+            reinit: false,
+            ignore_module_compat: false,
+            engine_args: Vec::new(),
+        };
+        let mut ec = EnvironmentConfig::new_backend(
+            "e".to_string(), crate::types::Backend::Native, String::new(), None, None, Vec::new(), Vec::new(),
+        );
+        let err = update_environment(Scope::Local, "e", &ec, &req(false, None), false).unwrap_err();
+        assert!(err.to_string().contains("has no usable morloc version"), "{err}");
+        ec.local_runtime = Some(crate::types::LocalRuntimeConfig { source: "/nonexistent".to_string() });
+        for r in [req(true, None), req(false, Some("0.98.1"))] {
+            let err = update_environment(Scope::Local, "e", &ec, &r, false).unwrap_err();
+            assert!(err.to_string().contains("uses a local runtime"), "{err}");
+        }
+    }
 }
