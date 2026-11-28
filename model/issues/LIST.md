@@ -376,9 +376,3 @@ No item says what an unreadable config means. `active_backend` reads a
 user config it cannot parse or open as
 setting nothing, so `new` takes the machine-wide engine, or detects one,
 without mentioning the broken file. Read.
-
-### F161 `modify` finds a missing pin file only after changing the env
-ENV-6. `--no-modules-file` names are checked for form during validation,
-but for existence only when removed, after rename, default, dotfiles and
-the flag file have run, so such a modify is left half-done (and marked).
-Read.

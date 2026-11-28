@@ -53,7 +53,7 @@ only the defaults that named it.
 
 ### ENV-6 A change that does not finish is marked
 Intent: ruled 2026-11-28
-Code: deviates F161
+Code: conforms 2026-11-28
 Tests: an_unfinished_change_is_marked_until_one_finishes, a_modify_marks_the_environment_only_once_it_has_changed_it, a_failed_rollback_is_reported_with_its_repair
 
 A change that fails or is interrupted leaves the environment as it was, or

@@ -171,6 +171,17 @@ pub(crate) fn deposited_snapshot_names(env_dir: &std::path::Path) -> Vec<String>
     names
 }
 
+/// Fail unless each of `names` is a pin file deposited in `env_dir`.
+pub(crate) fn require_deposited(env_dir: &std::path::Path, names: &[String]) -> Result<()> {
+    match names.iter().find(|n| !env_dir.join("snapshots").join(n).is_file()) {
+        Some(name) => Err(ManagerError::EnvError(format!(
+            "environment has no deposited pin file named '{name}'. Run \
+             `mim info <env>` to see the deposited names."
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Reject a `--no-modules-file` argument that is not a plain deposited filename.
 /// The value names a file mim itself wrote into `snapshots/`, so anything with a
 /// path separator or a `..` component is a mistake (most likely the host path the

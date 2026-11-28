@@ -1996,6 +1996,8 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                     "It already trusts only the public roots.",
                 );
             }
+            // ENV-6: a pin file to remove is found before anything changes.
+            crate::inputs::require_deposited(&cfg::env_data_dir(env_scope, &env_name), &no_modules_file)?;
             if no_mount_home && ec.mount_home.is_none() {
                 return nothing_to_remove(
                     "host home mounted",
@@ -2121,9 +2123,10 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             // 1. set-default / unset-default (pure metadata, no rebuild): personal
             //    (local) by default, machine-wide with --system (root).
             if set_default {
-                changed = true;
                 let write_scope = if system { Scope::System } else { Scope::Local };
+                // An atomic write: it changed nothing if it failed.
                 environment::set_default_environment(&env_name, write_scope)?;
+                changed = true;
                 if system {
                     eprintln!("Set '{env_name}' as the system default environment.");
                 } else {
@@ -2131,9 +2134,9 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 }
             }
             if unset_default {
-                changed = true;
                 let write_scope = if system { Scope::System } else { Scope::Local };
                 environment::clear_default_environment(write_scope)?;
+                changed = true;
                 if system {
                     eprintln!("'{env_name}' is no longer the system default environment.");
                 } else {
@@ -3841,12 +3844,29 @@ mod tests {
         assert!(err.contains("no-such-bundle.pem"), "refused by the bundle check, after the mark began: {err}");
         assert_eq!(crate::changing::interrupted(Scope::Local, "n"), None, "nothing was changed");
 
-        // The default is set, then the pin file to remove is found missing.
+        // A pin file to remove is found missing before anything changes.
         let err = dispatch_args(&["mim", "modify", "--env", "n", "--set-default", "--no-modules-file", "pins.txt"]);
         assert!(err.unwrap_err().to_string().contains("no deposited pin file"));
-        assert_eq!(crate::changing::interrupted(Scope::Local, "n").as_deref(), Some("modify"));
-        let report = crate::doctor::native_doctor("n", Scope::Local, &ec, false, &mut |_| {});
-        assert!(report.checks.iter().any(|c| c.result == "error" && c.message.contains("mim update --env n --reinit")));
+        assert_eq!(crate::changing::interrupted(Scope::Local, "n"), None);
+        assert_eq!(crate::environment::effective_default(), None, "the default was not set");
+
+        // A step that fails having changed nothing leaves no mark: the
+        // default cannot be written, and the shm size was held unrecorded.
+        let d = EnvironmentConfig::new_backend(
+            "d".to_string(), Backend::Container(ContainerEngine::Docker), "base:1".to_string(), None,
+            Some(Version::new(0, 98, 1)), Vec::new(), Vec::new(),
+        );
+        cfg::write_env_config(Scope::Local, "d", &d).unwrap();
+        fs::write(cfg::config_path(Scope::Local), "engine: [").unwrap();
+        let err = dispatch_args(&["mim", "modify", "--env", "d", "--set-default", "--shm-size", "1g"]);
+        assert!(err.is_err());
+        assert_eq!(crate::changing::interrupted(Scope::Local, "d"), None);
+        assert_eq!(cfg::read_env_config(Scope::Local, "d").unwrap().shm_size, d.shm_size);
+        fs::remove_file(cfg::config_path(Scope::Local)).unwrap();
+        drop(crate::changing::begin(Scope::Local, "d", "modify").unwrap());
+
+        let report = crate::doctor::doctor(ContainerEngine::Docker, false, "d", Scope::Local, &d, false, false, &mut |_| {});
+        assert!(report.checks.iter().any(|c| c.result == "error" && c.message.contains("mim update --env d --reinit")));
     }
 
     /// SERVE-7: `logs` looks for the server where its record says it was
