@@ -1,5 +1,6 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::cmp::Ordering;
+use std::fmt;
 use std::str::FromStr;
 
 // ======================================================================
@@ -174,13 +175,6 @@ impl Version {
         }
     }
 
-    pub fn show(&self) -> String {
-        match &self.prerelease {
-            Some(pre) => format!("{}.{}.{}-{}", self.major, self.minor, self.patch, pre),
-            None => format!("{}.{}.{}", self.major, self.minor, self.patch),
-        }
-    }
-
     /// Parse a version from `morloc --version` output: the compiler prints the
     /// version as the last whitespace-delimited token, so take that and parse it.
     /// Returns `None` if there is no parseable token. Shared by every site that
@@ -242,9 +236,29 @@ impl FromStr for Version {
     }
 }
 
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)?;
+        match &self.prerelease {
+            Some(pre) => write!(f, "-{pre}"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl fmt::Display for ContainerEngine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ContainerEngine::Docker => write!(f, "Docker"),
+            ContainerEngine::Podman => write!(f, "Podman"),
+            ContainerEngine::Apptainer => write!(f, "Apptainer"),
+        }
+    }
+}
+
 impl Serialize for Version {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.show())
+        serializer.serialize_str(&self.to_string())
     }
 }
 
@@ -1065,7 +1079,7 @@ mod tests {
 
     #[test]
     fn show_version_formats_correctly() {
-        assert_eq!(Version::new(0, 67, 0).show(), "0.67.0");
+        assert_eq!(Version::new(0, 67, 0).to_string(), "0.67.0");
     }
 
     #[test]
@@ -1108,7 +1122,7 @@ mod tests {
         ] {
             let ver: Version = input.parse().unwrap();
             assert_eq!(ver.prerelease, Some(expected_pre.to_string()), "input: {input}");
-            assert_eq!(ver.show(), input, "round-trip failed for: {input}");
+            assert_eq!(ver.to_string(), input, "display drops the prerelease of: {input}");
         }
     }
 

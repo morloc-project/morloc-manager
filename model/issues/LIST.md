@@ -332,11 +332,6 @@ prefix missing deps. Read.
 ### F126 Two `retire_host_prefix` messages contain runs of spaces
 A lost `\` line continuation leaves ~14 spaces mid-sentence. Read.
 
-### F127 `Version`'s Display drops the prerelease
-`impl Display for Version` (error.rs) prints `M.m.p`; `show()` keeps
-`-pre`. Callers that use `to_string()` (stdlib snapshot fetch in the `new`
-paths) ask for `0.77.0` for a `0.77.0-rc.1` env. Read.
-
 ### F128 The SELinux relabel guard blocks only `/`, `/tmp`, `/var/tmp`
 `selinux::is_unsafe_system_path`; `/etc`, `/usr`, `/var`, `/home` pass, and
 `normalize` does not resolve `..`. `mim run` from `/etc` on an enforcing

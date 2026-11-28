@@ -1126,7 +1126,7 @@ pub(crate) fn strip_v_prefix(v: &str) -> &str {
 /// (a legacy or `--no-init` env). Callers that must not move the version use
 /// `require_current_version`.
 pub(crate) fn current_version_tag(ec: &EnvironmentConfig) -> Option<String> {
-    ec.morloc_version.as_ref().map(|v| v.show())
+    ec.morloc_version.as_ref().map(|v| v.to_string())
 }
 
 /// The recorded morloc version an operation must keep, or an error when the env

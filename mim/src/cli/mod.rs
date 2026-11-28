@@ -2107,7 +2107,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                     }
                     if let Some(ref ver) = ec.morloc_version {
                         let what = if ec.is_dev() { "Stdlib" } else { "Morloc" };
-                        println!("{what}:    {}", ver.show());
+                        println!("{what}:    {}", ver);
                     }
                     println!(
                         "Status:    {}",
@@ -3025,7 +3025,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 } else {
                     eprintln!(
                         "Warning: recorded morloc version ({}) does not match image ({}).",
-                        recorded.show(), detected.show()
+                        recorded, detected
                     );
                     detected
                 }
@@ -3038,7 +3038,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             // environment image it is built on.
             let suffix = if slim { "-slim" } else { "" };
             let tag = tag.unwrap_or_else(|| {
-                format!("morloc-{}:{}{suffix}", environment::image_repo_component(&env_name), ver.show())
+                format!("morloc-{}:{}{suffix}", environment::image_repo_component(&env_name), ver)
             });
             let slim_base = slim.then(|| freeze::SlimBase {
                 base_image: &ec.base_image,

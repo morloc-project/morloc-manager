@@ -1,7 +1,6 @@
-use std::fmt;
 use thiserror::Error;
 
-use crate::types::{ContainerEngine, Version};
+use crate::types::ContainerEngine;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ManagerError {
@@ -48,22 +47,6 @@ pub enum ManagerError {
 
     #[error("Doctor found {0} error(s)")]
     DoctorFailed(u32),
-}
-
-impl fmt::Display for Version {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
-    }
-}
-
-impl fmt::Display for ContainerEngine {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ContainerEngine::Docker => write!(f, "Docker"),
-            ContainerEngine::Podman => write!(f, "Podman"),
-            ContainerEngine::Apptainer => write!(f, "Apptainer"),
-        }
-    }
 }
 
 pub type Result<T> = std::result::Result<T, ManagerError>;

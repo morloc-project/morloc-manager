@@ -86,7 +86,7 @@ fn resolve_target(trust: &Trust, morloc_version: Option<&str>) -> Result<(String
     // An active default environment pins the version.
     if let Ok((_, _, ec)) = environment::resolve_default_environment() {
         if let Some(v) = ec.morloc_version {
-            return Ok((v.show(), false));
+            return Ok((v.to_string(), false));
         }
     }
     // Not in an environment: default to the latest morloc release.

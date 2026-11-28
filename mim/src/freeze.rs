@@ -930,14 +930,14 @@ fn deploy_labels(
         ),
         (
             "org.opencontainers.image.version".to_string(),
-            ver.show(),
+            ver.to_string(),
         ),
         (
             "org.opencontainers.image.title".to_string(),
             format!("morloc {env_name}"),
         ),
         ("morloc.environment".to_string(), env_name.to_string()),
-        ("morloc.version".to_string(), ver.show()),
+        ("morloc.version".to_string(), ver.to_string()),
         (
             "morloc.programs".to_string(),
             join(programs.iter().map(|p| p.name.clone()).collect()),

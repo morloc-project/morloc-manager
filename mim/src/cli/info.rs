@@ -131,8 +131,8 @@ pub(crate) fn info_runtimes(locked: &[pixi::LockedPackage], pinned: &[String]) -
 /// that is the one case where running it means emulation.
 pub(crate) fn env_version_marker(e: &environment::EnvInfo) -> String {
     let mut marks: Vec<String> = match &e.morloc_version {
-        Some(v) if e.is_dev => vec!["dev".to_string(), format!("stdlib {}", v.show())],
-        Some(v) => vec![v.show()],
+        Some(v) if e.is_dev => vec!["dev".to_string(), format!("stdlib {}", v.to_string())],
+        Some(v) => vec![v.to_string()],
         None if e.is_dev => vec!["dev".to_string()],
         None => Vec::new(),
     };

@@ -893,12 +893,12 @@ fn check_staleness(c: &mut Counts, ec: &EnvironmentConfig, rt: &NativeRuntime) {
         match run_with_activation(rt, "morloc", &["--version"]) {
             Some(out) if out.status.success() => match parse_version_output(&out.stdout) {
                 Some(got) if &got == want => {
-                    c.pass(&format!("morloc compiler matches the env runtime ({})", got.show()))
+                    c.pass(&format!("morloc compiler matches the env runtime ({})", got))
                 }
                 Some(got) => c.fail(&format!(
                     "on-PATH morloc is {} but this env's runtime is {} -- a different morloc is shadowing it; re-run: mim update",
-                    got.show(),
-                    want.show()
+                    got,
+                    want
                 )),
                 None => c.warn("could not parse `morloc --version` output"),
             },
@@ -909,12 +909,12 @@ fn check_staleness(c: &mut Counts, ec: &EnvironmentConfig, rt: &NativeRuntime) {
     // Recorded env version vs the store stamp.
     match (&ec.morloc_version, &stamp_ver) {
         (Some(rec), Some(store)) if rec == store => {
-            c.pass(&format!("recorded env version matches the runtime store ({})", rec.show()))
+            c.pass(&format!("recorded env version matches the runtime store ({})", rec))
         }
         (Some(rec), Some(store)) => c.fail(&format!(
             "env records morloc {} but the runtime store is {} -- re-run: mim update",
-            rec.show(),
-            store.show()
+            rec,
+            store
         )),
         (None, _) => c.warn(
             "materialized env has no recorded morloc version -- re-run: mim update",
@@ -1393,7 +1393,7 @@ fn check_one_manifest(
         .and_then(|v| v.as_str());
 
     if let (Some(build_ver_str), Some(expected)) = (build_ver, expected_version) {
-        let expected_str = expected.show();
+        let expected_str = expected.to_string();
         if build_ver_str != expected_str {
             issues.push(format!(
                 "built with {build_ver_str}, expected {expected_str}"
@@ -1439,7 +1439,7 @@ fn check_morloc_version(c: &mut Counts, engine: ContainerEngine, ec: &Environmen
     // mim does not track its version (the stdlib base is separate).
     // Report the mode + source; the compiler is the developer's to build/verify.
     if let Some(dev) = &ec.dev {
-        let stdlib = ec.morloc_version.as_ref().map(|v| v.show()).unwrap_or_else(|| "?".to_string());
+        let stdlib = ec.morloc_version.as_ref().map(|v| v.to_string()).unwrap_or_else(|| "?".to_string());
         c.pass(&format!(
             "dev: compiler built from source ({}), stdlib base {stdlib}",
             dev.source
@@ -1451,16 +1451,16 @@ fn check_morloc_version(c: &mut Counts, engine: ContainerEngine, ec: &Environmen
         Ok(detected) => {
             if let Some(ref expected) = ec.morloc_version {
                 if detected == *expected {
-                    c.pass(&format!("morloc {} (matches config)", detected.show()));
+                    c.pass(&format!("morloc {} (matches config)", detected));
                 } else {
                     c.warn(&format!(
                         "morloc {} in container, config says {}",
-                        detected.show(),
-                        expected.show()
+                        detected,
+                        expected
                     ));
                 }
             } else {
-                c.pass(&format!("morloc {} (no version in config to compare)", detected.show()));
+                c.pass(&format!("morloc {} (no version in config to compare)", detected));
             }
         }
         Err(e) => {
