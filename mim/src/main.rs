@@ -1,6 +1,7 @@
 mod arch;
 mod bridge;
 mod cert;
+mod changing;
 mod clean;
 mod cli;
 mod config;

@@ -46,8 +46,8 @@ use crate::inputs::{
     read_package_file, read_snapshot_files, remove_snapshot_files, validate_snapshot_removals,
 };
 use crate::materialize::{
-    forget_agent_solve, rematerialize_env, restore_pixi_files, rollback_error, snapshot_pixi_files, update_environment,
-    UpdateRequest,
+    forget_agent_solve, rematerialize_env, rematerialize_with, restore_pixi_files, rollback_error, snapshot_pixi_files,
+    update_environment, Pending, UpdateRequest,
 };
 use crate::paths::resolve_mount_home;
 use crate::provision::{current_version_tag, require_current_version};
@@ -2065,14 +2065,30 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 .then(|| require_current_version(&ec, &env_name))
                 .transpose()?;
 
+            // ENV-6: from here the environment is marked until the change
+            // finishes, or a failure has left it as it was.
+            let rebuilds = rebuild_version.is_some();
+            if rebuilds {
+                crate::materialize::refuse_rebuild_while_serving(env_scope, &env_name)?;
+            }
+            // A default is the user's own config, not the environment's.
+            let mut change = if changes_env {
+                Some(crate::changing::begin(env_scope, &env_name, "modify")?)
+            } else {
+                None
+            };
+            let mut changed = false;
+            let mut current_name = env_name.clone();
+            let mut record_changed = false;
+            let cert_snapshot = (cert_bundle.is_some() || no_cert_bundle)
+                .then(|| cert::snapshot_certs(env_scope, &env_name));
+            let outcome = (|| -> Result<()> {
             // Cert bundle: preflight + materialize up front so an invalid bundle
             // aborts here -- before set-default / dotfiles run -- honoring the
             // validate-before-side-effect contract. Snapshot the prior cert files
             // first so a later rebuild failure can restore them exactly. The
             // snapshot restores absence as well as content, so it covers the
             // removal path too.
-            let cert_snapshot = (cert_bundle.is_some() || no_cert_bundle)
-                .then(|| cert::snapshot_certs(env_scope, &env_name));
             let cert_prepared = match &cert_bundle {
                 Some(src) => cert::prepare_for_env(env_scope, &env_name, Some(src))?,
                 None => None,
@@ -2085,7 +2101,13 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             //    certificates) moves with them.
             let env_name = match &new_name {
                 Some(new) => {
+                    // A rename that fails undoes itself.
                     ec = environment::rename_environment(env_scope, &env_name, new, &ec)?;
+                    changed = true;
+                    if let Some(c) = change.as_mut() {
+                        c.renamed(env_scope, new);
+                    }
+                    current_name = new.clone();
                     match environment::effective_default_env_name() {
                         Some(d) if d == *new => {
                             eprintln!("Renamed environment '{env_name}' to '{new}' (still the default).")
@@ -2099,6 +2121,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             // 1. set-default / unset-default (pure metadata, no rebuild): personal
             //    (local) by default, machine-wide with --system (root).
             if set_default {
+                changed = true;
                 let write_scope = if system { Scope::System } else { Scope::Local };
                 environment::set_default_environment(&env_name, write_scope)?;
                 if system {
@@ -2108,6 +2131,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 }
             }
             if unset_default {
+                changed = true;
                 let write_scope = if system { Scope::System } else { Scope::Local };
                 environment::clear_default_environment(write_scope)?;
                 if system {
@@ -2130,10 +2154,12 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             //    rebuild. Removal takes back only files still byte-identical to
             //    what was copied, so anything edited in the env stays the user's.
             if let Some(src) = &dotfiles {
+                changed = true;
                 let data_dir = cfg::env_data_dir(env_scope, &env_name);
                 apply_dotfiles(ec.backend.container_engine(), &data_dir, src)?;
             }
             if no_dotfiles {
+                changed = true;
                 let data_dir = cfg::env_data_dir(env_scope, &env_name);
                 let report = dotfiles::forget(&data_dir)?;
                 eprintln!(
@@ -2151,9 +2177,10 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
 
             // 2a. mounted home: pure metadata (the mount happens at run time), so
             //     no rebuild. Clearing it leaves the host directory in place.
-            if let Some(change) = mount_home_change {
-                ec.mount_home = change;
-                cfg::write_env_config(env_scope, &env_name, &ec)?;
+            //     Recorded with the rest of the record, below.
+            if let Some(home) = mount_home_change {
+                ec.mount_home = home;
+                record_changed = true;
                 match &ec.mount_home {
                     Some(p) => eprintln!("Environment '{env_name}' now uses host home {p}."),
                     None => eprintln!(
@@ -2167,7 +2194,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             //      rebuild; the next `mim run`/`start`/`shell` picks it up.
             if let Some(size) = shm_size_change {
                 ec.shm_size = size;
-                cfg::write_env_config(env_scope, &env_name, &ec)?;
+                record_changed = true;
                 eprintln!(
                     "Environment '{env_name}' now gives its container {} of shared memory.",
                     ec.shm_size
@@ -2178,6 +2205,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             //       launch (`run`/`start` phases) or the next image build (`build`,
             //       which the cache key notices), so no rebuild here.
             if let Some(f) = &flagfile {
+                changed = true;
                 install_env_flagfile(env_scope, &env_name, Some(f))?;
                 let has_build = !cfg::read_flag_config(env_scope, &env_name)?
                     .materialize(Phase::Build, ec.engine()?)
@@ -2189,6 +2217,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 }
             }
             if no_flagfile {
+                changed = true;
                 cfg::remove_flag_config(env_scope, &env_name)?;
                 eprintln!("Removed the engine flag file of '{env_name}'.");
             }
@@ -2198,6 +2227,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             //     Removals run FIRST so re-depositing a file under a name being
             //     removed in the same command is an update, not a delete.
             if !no_modules_file.is_empty() {
+                changed = true;
                 let data_dir = cfg::env_data_dir(env_scope, &env_name);
                 let unpinned = remove_snapshot_files(&data_dir, &no_modules_file)?;
                 eprintln!(
@@ -2214,6 +2244,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 }
             }
             if !module_snapshots.is_empty() {
+                changed = true;
                 let data_dir = cfg::env_data_dir(env_scope, &env_name);
                 deposit_snapshot_files(&data_dir, &module_snapshots)?;
                 eprintln!(
@@ -2233,8 +2264,6 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 // DEP-4, ENV-8
                 let data_dir = cfg::env_data_dir(env_scope, &env_name);
                 let lock = adopted_env_lock(&data_dir)?;
-                let prev_ec = ec.clone();
-                let prev_inputs = cfg::read_env_inputs(env_scope, &env_name)?;
                 // Snapshot the requirements-store artifacts the rebuild's prime step
                 // overwrites (toolchain pins + conda extras) BEFORE it runs, so a
                 // failed rebuild restores them exactly -- like the cert snapshot.
@@ -2256,7 +2285,6 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 }
                 // Apply the CA bundle materialized during validation. Its new
                 // certs change the solve/image cache key, so the rebuild re-runs.
-                let cert_changed = cert_prepared.is_some() || no_cert_bundle;
                 if let Some(p) = cert_prepared {
                     p.apply_to(&mut ec);
                 }
@@ -2276,22 +2304,25 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 if let Some(b) = base {
                     ec.base_image = b.image().to_string();
                 }
-                // Persist the mutated config once (rematerialize_env reads it from
-                // disk).
-                if touches_packages || cert_changed || base.is_some() {
-                    cfg::write_env_config(env_scope, &env_name, &ec)?;
-                }
-                // `--no-lang` writes the empty pin set: a legal state in which the
+                // `--no-lang` sets the empty pin set: a legal state in which the
                 // env keeps no baseline toolchain and languages are provisioned on
                 // demand at `morloc make`.
-                if !lang.is_empty() || no_lang {
-                    let pins = parse_lang_pins(&lang);
-                    cfg::write_env_inputs(env_scope, &env_name, &EnvInputs { lang_pins: pins })?;
-                }
+                let new_pins = (!lang.is_empty() || no_lang).then(|| parse_lang_pins(&lang));
+                let lang_pins = match &new_pins {
+                    Some(pins) => pins.clone(),
+                    None => cfg::read_env_inputs(env_scope, &env_name)?.lang_pins,
+                };
 
                 // Rebuild at the CURRENT morloc version; `modify` never moves it.
-                match rematerialize_env(&lock, env_scope, &env_name, &[], Some(keep), &[], verbose) {
+                // The rebuild records the new configuration when it succeeds, so
+                // a failed one leaves the recorded settings as they were.
+                let pending = Pending { ec: ec.clone(), lang_pins };
+                match rematerialize_with(&lock, env_scope, &env_name, Some(pending), &[], Some(keep), &[], verbose) {
                     Ok(()) => {
+                        changed = true;
+                        if let Some(pins) = new_pins {
+                            cfg::write_env_inputs(env_scope, &env_name, &EnvInputs { lang_pins: pins })?;
+                        }
                         drop(lock);
                         report_rematerialized(ec.backend.is_native(), &env_name);
                         // `modify --conda-packages` is the usual way a broken extra
@@ -2311,12 +2342,6 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                                 failed.push(format!("{what} ({why})"));
                             }
                         };
-                        let text = |r: Result<()>| r.map_err(|e| e.to_string());
-                        undo("its configuration", text(cfg::write_env_config(env_scope, &env_name, &prev_ec)));
-                        undo("its inputs", text(cfg::write_env_inputs(env_scope, &env_name, &prev_inputs)));
-                        if let Some(snap) = &cert_snapshot {
-                            undo("its certificates", text(cert::restore_certs(env_scope, &env_name, snap)));
-                        }
                         undo("its solver files", restore_pixi_files(&pixi_snapshot));
                         undo(
                             "its requirements",
@@ -2326,12 +2351,41 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                         );
                         forget_agent_solve(env_scope, &env_name);
                         drop(lock);
+                        // The failed rebuild may have rewritten the solved
+                        // prefix, which nothing restores.
+                        changed = true;
                         return Err(rollback_error(e, &env_name, &failed));
                     }
                 }
             }
+            // Without a rebuild, the record is written here, once.
+            if record_changed && !rebuilds {
+                cfg::write_env_config(env_scope, &env_name, &ec)?;
+            }
             Ok(())
+            })();
+            match outcome {
+                Ok(()) => {
+                    if let Some(c) = change {
+                        c.finish();
+                    }
+                    Ok(())
+                }
+                Err(e) => {
+                    let mut failed = Vec::new();
+                    if let Some(snap) = &cert_snapshot {
+                        if let Err(why) = cert::restore_certs(env_scope, &current_name, snap) {
+                            failed.push(format!("its certificates ({why})"));
+                        }
+                    }
+                    if let (Some(c), false, true) = (change, changed, failed.is_empty()) {
+                        c.unchanged();
+                    }
+                    Err(rollback_error(e, &current_name, &failed))
+                }
+            }
         }
+
         // ---- freeze ----
         Cmd::Freeze { env, tag, save, slim, force } => {
             let (env_name, env_scope, ec) = resolve_env_or_default(env)?;
@@ -2655,11 +2709,13 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             //    envspec.json, which gather_env_specs picks up from then on.
             //    Keep the env's current morloc version -- installing a module must
             //    never bump the toolchain out from under it.
+            // ENV-6: what refuses a rebuild refuses before the mark.
+            crate::materialize::refuse_rebuild_while_serving(scope, &env_name)?;
             // DEP-4
-            rematerialize_env(
-                &adopted_env_lock(&cfg::env_data_dir(scope, &env_name))?,
-                scope, &env_name, &[dry], keep_version.clone(), &[], verbose,
-            )?;
+            let lock = adopted_env_lock(&cfg::env_data_dir(scope, &env_name))?;
+            let change = crate::changing::begin(scope, &env_name, "install")?;
+            rematerialize_env(&lock, scope, &env_name, &[dry], keep_version.clone(), &[], verbose)?;
+            drop(lock);
 
             // 3. Build + install into the now-complete environment. Step 2 may
             //    have rebuilt the image, so re-read the config.
@@ -2708,6 +2764,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                     scope, &env_name, &[], keep_version, &[], verbose,
                 )?;
             }
+            change.finish();
             Ok(())
         }
 
@@ -3763,6 +3820,33 @@ mod tests {
         let _answer = container::test_engine::answer_inspect(Err("Error: No such container: x"));
         dispatch_args(&["mim", "stop", "--env", "gone"]).unwrap();
         assert!(cfg::read_serve_runtime(Scope::Local, "gone").unwrap().is_none());
+    }
+
+    /// ENV-6: a `modify` that fails before changing anything leaves the
+    /// environment unmarked; one interrupted after a change leaves it marked,
+    /// and `doctor` and every command that uses it say so.
+    #[test]
+    fn a_modify_marks_the_environment_only_once_it_has_changed_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(tmp.path());
+        let ec = EnvironmentConfig::new_backend(
+            "n".to_string(), Backend::Native, String::new(), None,
+            Some(Version::new(0, 98, 1)), Vec::new(), Vec::new(),
+        );
+        cfg::write_env_config(Scope::Local, "n", &ec).unwrap();
+        fs::create_dir_all(cfg::env_data_dir(Scope::Local, "n")).unwrap();
+        let missing = tmp.path().join("no-such-bundle.pem");
+        let err = dispatch_args(&["mim", "modify", "--env", "n", "--cert-bundle", missing.to_str().unwrap()]);
+        let err = err.unwrap_err().to_string();
+        assert!(err.contains("no-such-bundle.pem"), "refused by the bundle check, after the mark began: {err}");
+        assert_eq!(crate::changing::interrupted(Scope::Local, "n"), None, "nothing was changed");
+
+        // The default is set, then the pin file to remove is found missing.
+        let err = dispatch_args(&["mim", "modify", "--env", "n", "--set-default", "--no-modules-file", "pins.txt"]);
+        assert!(err.unwrap_err().to_string().contains("no deposited pin file"));
+        assert_eq!(crate::changing::interrupted(Scope::Local, "n").as_deref(), Some("modify"));
+        let report = crate::doctor::native_doctor("n", Scope::Local, &ec, false, &mut |_| {});
+        assert!(report.checks.iter().any(|c| c.result == "error" && c.message.contains("mim update --env n --reinit")));
     }
 
     /// SERVE-7: `logs` looks for the server where its record says it was

@@ -76,27 +76,6 @@ envspec reaches this path.
 - `demos` never matches a `-local` env version, so it always falls back to
   the latest release.
 
-### F3 Configuration-only changes are not serialized
-ENV-8. The manager takes the environment lock (DEP-4) around its solves,
-`rm`, rename, and `modify`'s rebuild from its snapshot through its
-rollback. The rest of `new`/`update`/`modify` (config record, default,
-dotfiles, home, shm, flag file, certificates) runs unlocked, so two such
-commands on one environment interleave. Ruled 2026-11-04 for `modify`'s
-rebuild; the configuration steps remain.
-
-### F5 `update` and `modify` are not atomic
-ENV-6. `update` has no rollback. `modify` rolls back only the rebuild;
-earlier changes (rename, default, dotfiles, home, shm, flag file, pins,
-certificates) stay.
-
-### F24 Configuration read-modify-write is unlocked
-ENV-8. Writes are locked and atomic, reads are not, so default, rename and
-`modify` updates can be lost.
-`modify` reads the record once, unlocked, and writes that copy back
-(mount home, shm, the final write, the rollback): an `update` that ran
-meanwhile loses its new `built_image` and `morloc_version`. The default's
-read-modify-write in set/clear/rename runs outside the config file lock.
-
 ### F65 Crates are outside the environment's solve
 DEP-3, DEP-7, DEP-8. Ruled 2026-10-14: crates join the one solved
 environment. One cargo lock per environment, resolved over a workspace of
@@ -299,8 +278,7 @@ function can read it. Compiler side. Read, not reproduced.
 ### F114 Freeze writes the environment's home and mounts it read-write
 FRZ-4. Before validating the programs, freeze creates the env home
 (`ensure_env_home`) and runs them with the environment mounted read-write,
-so a program's `--help` can write into it. It also takes no environment
-lock, so a concurrent install can be captured half-written (see F3).
+so a program's `--help` can write into it.
 
 ### F116 The slim cut keeps build-phase packages missing from its name list
 FRZ-8. `prune::BUILD_ONLY_STEMS` is a fixed list and lang-support's `phase`
@@ -393,19 +371,14 @@ ENV-1. `read_env_config` takes the `name:` an env.yaml holds without
 comparing it with the directory it was found under, so `info` shows one
 name for an environment commands know by another. Read.
 
-### F158 `modify` writes certificates before its other steps can fail
-ENV-6, F5. `cert::prepare_for_env` runs during validation, before rename,
-dotfiles and the flag file; a later failure leaves new certificate files
-under a record naming the old bundle. The certificate snapshot is restored
-only when the rebuild fails. Read.
-
-### F159 `modify`'s rollback keeps its home and shm changes
-ENV-6, F5. The record snapshot for rollback is taken after mount-home and
-shm are applied, so a rolled-back modify keeps them; a failure writing
-the record, inputs or certificates before the rebuild returns without any
-rollback. Read.
-
 ### F160 An unreadable user config is passed over in silence
-ENV-8. `active_backend` reads a user config it cannot parse or open as
+No item says what an unreadable config means. `active_backend` reads a
+user config it cannot parse or open as
 setting nothing, so `new` takes the machine-wide engine, or detects one,
 without mentioning the broken file. Read.
+
+### F161 `modify` finds a missing pin file only after changing the env
+ENV-6. `--no-modules-file` names are checked for form during validation,
+but for existence only when removed, after rename, default, dotfiles and
+the flag file have run, so such a modify is left half-done (and marked).
+Read.

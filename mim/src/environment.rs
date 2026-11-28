@@ -786,14 +786,19 @@ pub(crate) fn require_env_writable(scope: Scope, name: &str, action: &str) -> Re
 /// Resolve an environment by explicit `--env` name or fall back to the default
 /// environment.
 pub(crate) fn resolve_env_or_default(name: Option<String>) -> Result<(String, Scope, EnvironmentConfig)> {
-    match name {
+    let (n, scope, ec) = match name {
         Some(n) => {
             let scope = cfg::find_env_scope(&n)?;
             let ec = cfg::read_env_config(scope, &n)?;
-            Ok((n, scope, ec))
+            (n, scope, ec)
         }
-        None => environment::resolve_default_environment(),
+        None => environment::resolve_default_environment()?,
+    };
+    // ENV-6
+    if let Some(command) = crate::changing::interrupted(scope, &n) {
+        eprintln!("{}", crate::changing::interrupted_warning(&n, &command));
     }
+    Ok((n, scope, ec))
 }
 
 /// The container engine a config names, if any. A config whose default

@@ -142,6 +142,7 @@ pub fn doctor(
 
     c.section("Prerequisites");
     c.set_category("prerequisites");
+    check_interrupted_change(&mut c, scope, env_name);
     check_engine(&mut c, engine);
     check_base_image(&mut c, engine, &ec.base_image);
     check_built_image(&mut c, engine, ec, scope, env_name);
@@ -194,6 +195,7 @@ pub fn native_doctor(
 
     c.section("Prerequisites");
     c.set_category("prerequisites");
+    check_interrupted_change(&mut c, scope, env_name);
     check_data_dirs(&mut c, ec, &data_dir);
     check_file_readability(&mut c, ec, &data_dir);
     check_cert_bundle(&mut c, ec);
@@ -244,6 +246,13 @@ pub fn native_doctor(
         c.skip("Use --deep to check installed program launchers");
     }
     c.report(env_name, scope, None, Some("native"))
+}
+
+/// ENV-6: a change that failed or was interrupted left the environment marked.
+fn check_interrupted_change(c: &mut Counts, scope: Scope, env_name: &str) {
+    if let Some(command) = crate::changing::interrupted(scope, env_name) {
+        c.fail(crate::changing::interrupted_warning(env_name, &command).trim_start_matches("Warning: "));
+    }
 }
 
 /// On NixOS the native runtime runs every conda binary inside a `buildFHSEnv`

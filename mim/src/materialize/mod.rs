@@ -316,6 +316,9 @@ pub(crate) fn update_environment(
     let requested = gate_module_compat(scope, name, &requested, req.ignore_module_compat)?.or(requested);
     // DEP-4
     let lock = crate::envlock::adopted_env_lock(&cfg::env_data_dir(scope, name))?;
+    // ENV-6: what refuses a rebuild refuses before the mark.
+    refuse_rebuild_while_serving(scope, name)?;
+    let change = crate::changing::begin(scope, name, if req.reinit { "update --reinit" } else { "update" })?;
     // --reinit rebuilds everything derived from the inputs; a one-shot build
     // flag asks for a build whatever the marker says of the last one.
     if req.reinit {
@@ -323,7 +326,9 @@ pub(crate) fn update_environment(
     } else if !req.engine_args.is_empty() {
         clear_materialized_marker(scope, name, ec);
     }
-    rematerialize_env(&lock, scope, name, &[], requested, &req.engine_args, verbose)
+    rematerialize_env(&lock, scope, name, &[], requested, &req.engine_args, verbose)?;
+    change.finish();
+    Ok(())
 }
 
 /// Re-solve and re-materialize an environment from the union of every installed
@@ -344,26 +349,52 @@ pub(crate) fn rematerialize_env(
     build_flags: &[String],
     verbose: bool,
 ) -> Result<()> {
+    rematerialize_with(lock, scope, name, None, extra_specs, requested_version, build_flags, verbose)
+}
+
+/// Settings a change has not recorded yet, rebuilt from in place of the
+/// recorded ones; the rebuild records the configuration when it succeeds.
+pub(crate) struct Pending {
+    pub ec: EnvironmentConfig,
+    pub lang_pins: Vec<(String, Option<String>)>,
+}
+
+/// `rematerialize_env`, from `pending` settings when given.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rematerialize_with(
+    lock: &envstore::EnvLock,
+    scope: Scope,
+    name: &str,
+    pending: Option<Pending>,
+    extra_specs: &[envspec::EnvSpec],
+    requested_version: Option<String>,
+    build_flags: &[String],
+    verbose: bool,
+) -> Result<()> {
     // A failed rebuild may have rewritten part of the prefix, so the agent's
     // record of it goes either way; dropping it costs only a re-solve.
-    let rebuilt = rematerialize_world(lock, scope, name, extra_specs, requested_version, build_flags, verbose);
+    let rebuilt = rematerialize_world(lock, scope, name, pending, extra_specs, requested_version, build_flags, verbose);
     forget_agent_solve(scope, name);
     rebuilt?;
     localdeps::sweep_store_or_warn(&envstore::EnvContext::new(cfg::env_data_dir(scope, name)));
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rematerialize_world(
     lock: &envstore::EnvLock,
     scope: Scope,
     name: &str,
+    pending: Option<Pending>,
     extra_specs: &[envspec::EnvSpec],
     requested_version: Option<String>,
     build_flags: &[String],
     verbose: bool,
 ) -> Result<()> {
-    let ec = cfg::read_env_config(scope, name)?;
-    let lang_pins = cfg::read_env_inputs(scope, name)?.lang_pins;
+    let (ec, lang_pins) = match pending {
+        Some(p) => (p.ec, p.lang_pins),
+        None => (cfg::read_env_config(scope, name)?, cfg::read_env_inputs(scope, name)?.lang_pins),
+    };
     let mut specs = gather_env_specs(lock, scope, name)?;
     specs.extend_from_slice(extra_specs);
 

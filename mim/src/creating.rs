@@ -86,7 +86,7 @@ fn has_record(scope: Scope, name: &str) -> bool {
     cfg::env_config_path(scope, name).is_file() || cfg::env_config_path_legacy_json(scope, name).is_file()
 }
 
-fn try_lock(path: &Path, create: bool) -> Result<Option<Flock<File>>> {
+pub(crate) fn try_lock(path: &Path, create: bool) -> Result<Option<Flock<File>>> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)

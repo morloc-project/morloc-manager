@@ -36,7 +36,12 @@ pub(super) fn info(name: Option<String>, system: bool, packages: bool, json: boo
         }
         return Ok(());
     };
-    let report = envinfo::env_report(envinfo::report_scope(&env_name, system)?, &env_name)?;
+    let scope = envinfo::report_scope(&env_name, system)?;
+    // ENV-6
+    if let Some(command) = crate::changing::interrupted(scope, &env_name) {
+        eprintln!("{}", crate::changing::interrupted_warning(&env_name, &command));
+    }
+    let report = envinfo::env_report(scope, &env_name)?;
     match (packages, json) {
         (true, true) => println!("{}", serde_json::to_string_pretty(&report.dependencies.packages).unwrap()),
         (true, false) => print!("{}", packages_text(&report.dependencies.packages)),

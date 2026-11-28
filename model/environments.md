@@ -51,13 +51,16 @@ environment, else on the system default. A system default names a system
 environment; a local default may name either. Removing an environment clears
 only the defaults that named it.
 
-### ENV-6 A failed change leaves the environment as it was
-Intent: proposed
-Code: deviates F5, F158, F159
+### ENV-6 A change that does not finish is marked
+Intent: ruled 2026-11-28
+Code: deviates F161
+Tests: an_unfinished_change_is_marked_until_one_finishes, a_modify_marks_the_environment_only_once_it_has_changed_it, a_failed_rollback_is_reported_with_its_repair
 
-`new`, `update`, `modify` and `install` either complete or leave the
-environment's configuration, requirements and solved toolchain as they were
-before the command. Rebuilt images and caches may remain.
+A change that fails or is interrupted leaves the environment as it was, or
+marked as interrupted; while it is marked, every command that uses it says
+so and names the repair (`mim update --reinit`, or `mim rm`). `new` is
+ENV-2's: it leaves nothing, or a remnant. A change that finishes clears
+the mark. Rebuilt images and caches may remain either way.
 
 ### ENV-7 Removal removes everything mim made for the environment
 Intent: proposed
@@ -69,13 +72,14 @@ image and volumes. It does not touch directories the user supplied (a
 mounted home) or shared caches. If anything it should remove remains, it
 fails.
 
-### ENV-8 Commands that change one environment are serialized
-Intent: proposed
-Code: deviates F3, F24, F160
+### ENV-8 Concurrent changes of one environment are unsupported
+Intent: ruled 2026-11-28
+Code: conforms 2026-11-28
+Tests: an_unfinished_change_is_marked_until_one_finishes
 
-Two mim commands that change the same environment (its configuration, its
-requirements, its toolchain, its image) never interleave; the second waits.
-This includes a solve started by the build hook (DEP-4).
+mim does not serialize two changing commands on one environment beyond its
+store lock (DEP-4); running them at once is unsupported. A change that
+finds another one marking the environment refuses rather than joining it.
 
 ### ENV-9 The Morloc version moves only when asked
 Intent: proposed
