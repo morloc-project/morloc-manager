@@ -1397,25 +1397,7 @@ Cli {
 }
 
 $ mim view eval --off --allow a
-Cli {
-    verbose: false,
-    json: false,
-    version: false,
-    command: Some(
-        View {
-            action: Some(
-                Eval {
-                    allow: [
-                        "a",
-                    ],
-                    off: true,
-                    env: None,
-                },
-            ),
-            env: None,
-        },
-    ),
-}
+error: ArgumentConflict
 
 $ mim env prefix --env ml --lang r
 Cli {

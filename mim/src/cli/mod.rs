@@ -103,6 +103,8 @@ fn build_help_template() -> String {
   {b}modify{r}     Change an environment's settings (packages, home, default)
   {b}rm{r}         Remove a morloc environment
   {b}nuke{r}       Remove all morloc environments
+  {b}clean{r}      Remove build caches and temporary files from an environment
+  {b}env{r}        Report environment paths for build tooling
 
 {bu}Serving{r}
   {b}install{r}    Build and install a module into an environment
@@ -1000,7 +1002,7 @@ enum ViewAction {
         #[arg(long, value_delimiter = ',')]
         allow: Vec<String>,
         /// Disable the eval capability
-        #[arg(long)]
+        #[arg(long, conflicts_with = "allow")]
         off: bool,
         /// Environment (default: the default environment)
         #[arg(long)]
@@ -1090,21 +1092,14 @@ pub(crate) fn main() -> ExitCode {
     {
         Ok(m) => m,
         Err(e) => {
-            // Detect missing -- separator for the run subcommand
-            let rendered = e.to_string();
-            if rendered.contains("unrecognized") || rendered.contains("unexpected") {
+            if e.kind() == clap::error::ErrorKind::UnknownArgument {
                 let args: Vec<String> = std::env::args().collect();
-                if args.len() > 1 && args[1] == "run" {
-                    let inner: Vec<&str> = args[2..].iter()
-                        .map(|a| a.as_str())
-                        .collect();
-                    if !inner.is_empty() {
-                        eprintln!("Error: unrecognized arguments for 'run'.");
-                        eprintln!();
-                        eprintln!("Use -- to separate mim flags from the container command:");
-                        eprintln!("  mim run -- {}", inner.join(" "));
-                        return ExitCode::from(2);
-                    }
+                if let Some(fixed) = run_separator_hint(&args) {
+                    eprintln!("Error: unrecognized arguments for 'run'.");
+                    eprintln!();
+                    eprintln!("Use -- to separate mim flags from the container command:");
+                    eprintln!("  {fixed}");
+                    return ExitCode::from(2);
                 }
             }
             e.exit();
@@ -1143,6 +1138,53 @@ pub(crate) fn main() -> ExitCode {
             ExitCode::from(exit_status(&err))
         }
     }
+}
+
+/// The command line a `mim run` with no `--` meant, when its command has
+/// options of its own: mim's options as given, then `--`, then the command.
+/// `None` when the arguments are not a run, or the unknown option comes before
+/// the command (a mistyped mim option, not a missing separator). Which options
+/// `run` takes, and which take a value, is read from its definition.
+fn run_separator_hint(args: &[String]) -> Option<String> {
+    let root = Cli::command();
+    let sub = args.iter().skip(1).position(|a| !a.starts_with('-'))? + 1;
+    if args[sub] != "run" {
+        return None;
+    }
+    let run = root.find_subcommand("run")?;
+    let option = |pred: &dyn Fn(&clap::Arg) -> bool| run.get_arguments().chain(root.get_arguments()).find(|a| pred(a));
+    let takes_value = |token: &str| -> Option<bool> {
+        if let Some(long) = token.strip_prefix("--") {
+            let (name, inline) = long.split_once('=').map_or((long, false), |(n, _)| (n, true));
+            let arg = option(&|a| a.get_long() == Some(name))?;
+            Some(!inline && arg.get_action().takes_values())
+        } else {
+            let mut chars = token.strip_prefix('-')?.chars();
+            let short = chars.next()?;
+            let arg = option(&|a| a.get_short() == Some(short))?;
+            Some(chars.as_str().is_empty() && arg.get_action().takes_values())
+        }
+    };
+    let mut i = sub + 1;
+    while i < args.len() && args[i].starts_with('-') {
+        if args[i] == "--" {
+            return None;
+        }
+        i += match takes_value(&args[i]) {
+            Some(true) => 2,
+            Some(false) => 1,
+            None => return None,
+        };
+    }
+    if i >= args.len() {
+        return None;
+    }
+    let mut line = vec!["mim".to_string()];
+    line.extend(args[1..=sub].iter().cloned());
+    line.extend(args[sub + 1..i].iter().cloned());
+    line.push("--".to_string());
+    line.extend(args[i..].iter().cloned());
+    Some(line.join(" "))
 }
 
 /// What `main` prints for an error, if anything: a failed doctor has printed
@@ -3656,6 +3698,26 @@ mod tests {
 
     
     use crate::test_fixtures::{running_as_root, ScopeFixture};
+
+    fn hint(args: &[&str]) -> Option<String> {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        run_separator_hint(&args)
+    }
+
+    /// A `run` whose command has options of its own is told where its `--`
+    /// goes: after mim's options, before the command.
+    #[test]
+    fn the_run_hint_puts_the_separator_before_the_command() {
+        assert_eq!(hint(&["mim", "run", "ls", "-l"]).as_deref(), Some("mim run -- ls -l"));
+        assert_eq!(hint(&["mim", "-v", "run", "ls", "-l"]).as_deref(), Some("mim -v run -- ls -l"));
+        assert_eq!(hint(&["mim", "run", "--env", "foo", "ls", "-l"]).as_deref(), Some("mim run --env foo -- ls -l"));
+        assert_eq!(hint(&["mim", "run", "--env=foo", "ls", "-l"]).as_deref(), Some("mim run --env=foo -- ls -l"));
+        assert_eq!(hint(&["mim", "run", "-x", "--gpus=all", "ls", "-l"]).as_deref(), Some("mim run -x --gpus=all -- ls -l"));
+        assert_eq!(hint(&["mim", "run", "--slurm-bridge", "ls", "-l"]).as_deref(), Some("mim run --slurm-bridge -- ls -l"));
+        assert_eq!(hint(&["mim", "run", "--bogus", "ls"]), None, "a mistyped option is not a missing separator");
+        assert_eq!(hint(&["mim", "new", "run", "-l"]), None);
+        assert_eq!(hint(&["mim", "run", "--env", "foo"]), None);
+    }
 
     /// RUN-3: mim exits with a failed command's own status, printing nothing
     /// over its output, and never exits 0 for a failure.

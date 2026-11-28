@@ -319,15 +319,6 @@ host relabels it. Read.
 `container::probe` answers Absent for Apptainer, so `remove_engine_object`
 returns without stopping and the data dir is deleted under it. See F8. Read.
 
-### F131 The root help's command list is written by hand
-`build_help_template` lists the commands itself, apart from their clap
-definitions; `clean` and `env` are missing from it. Read
-(testdata/help/mim.txt).
-
-### F132 `view eval --off --allow x` drops `--allow` silently
-The two flags do not conflict in clap, and `--off` wins. Read
-(testdata/parse.txt).
-
 ### F133 `install` of a path outside the cwd fails in a container env
 `mim install /abs/path` or `../x` passes the host path to `morloc envspec`
 and `morloc make` inside the container, where only the cwd is mounted (at

@@ -18,6 +18,8 @@ Development
   modify     Change an environment's settings (packages, home, default)
   rm         Remove a morloc environment
   nuke       Remove all morloc environments
+  clean      Remove build caches and temporary files from an environment
+  env        Report environment paths for build tooling
 
 Serving
   install    Build and install a module into an environment
@@ -62,13 +64,10 @@ $ mim -v run ls -l
 exit: 2
 --- stdout
 --- stderr
-error: unexpected argument '-l' found
+Error: unrecognized arguments for 'run'.
 
-  tip: to pass '-l' as a value, use '-- -l'
-
-Usage: mim run [OPTIONS] [COMMAND]...
-
-For more information, try '--help'.
+Use -- to separate mim flags from the container command:
+  mim -v run -- ls -l
 
 $ mim info no-such-env-mim-cli-test
 exit: 1

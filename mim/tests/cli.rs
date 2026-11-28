@@ -65,6 +65,21 @@ fn main_paths_are_unchanged() {
     testsupport::golden("cli/main.txt", &transcript(cases));
 }
 
+/// A `run` whose command has flags of its own needs `--` before them; the
+/// hint says so wherever `run` sits after mim's own flags.
+#[test]
+fn a_run_without_its_separator_is_told_to_add_one() {
+    for (args, hint) in [
+        (&["run", "ls", "-l"][..], "mim run -- ls -l"),
+        (&["-v", "run", "ls", "-l"], "mim -v run -- ls -l"),
+        (&["--json", "-v", "run", "--env", "e", "ls", "-l"], "mim --json -v run --env e -- ls -l"),
+    ] {
+        let (code, _, stderr) = run(args);
+        assert_eq!(code, 2, "{args:?}");
+        assert!(stderr.contains(hint), "{args:?}: {stderr}");
+    }
+}
+
 /// DEP-1, IFC-8: the build hook writes nothing to stdout and fails when it
 /// cannot run, so a broken hook fails the build that called it.
 #[test]

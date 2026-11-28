@@ -156,3 +156,44 @@ fn parse_results_are_unchanged() {
     }
     golden("parse.txt", &out);
 }
+
+/// The root help's command list is written out by hand, in sections; every
+/// command a user can run is in it, and nothing else is.
+#[test]
+fn the_root_help_lists_every_command() {
+    let template = build_help_template();
+    let plain: String = {
+        let mut out = String::new();
+        let mut chars = template.chars();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                for c in chars.by_ref() {
+                    if c == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    };
+    let listed: Vec<&str> = plain.lines().filter_map(|l| l.strip_prefix("  ")?.split_whitespace().next()).collect();
+    let missing: Vec<String> = Cli::command()
+        .get_subcommands()
+        .filter(|c| !c.is_hide_set() && c.get_name() != "help")
+        .map(|c| c.get_name().to_string())
+        .filter(|n| !listed.contains(&n.as_str()))
+        .collect();
+    assert!(missing.is_empty(), "not in the root help: {missing:?}");
+    let root = Cli::command();
+    let stale: Vec<&&str> = listed.iter().filter(|n| root.find_subcommand(n).is_none()).collect();
+    assert!(stale.is_empty(), "in the root help but not a command: {stale:?}");
+}
+
+/// SERVE-2: `--off` turns eval off; an allow-list with it would be dropped.
+#[test]
+fn eval_off_takes_no_allow_list() {
+    let err = Cli::try_parse_from(["mim", "view", "eval", "--off", "--allow", "a"]).unwrap_err();
+    assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+}
