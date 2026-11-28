@@ -188,7 +188,7 @@ pub(crate) fn status_json(servers: &[crate::serve::ServeContainerInfo]) -> Strin
 /// `mim status`. `sudo_hint` says where a serve this user cannot see may be.
 pub(crate) fn status_text(servers: &[crate::serve::ServeContainerInfo], sudo_hint: &str) -> String {
     if servers.is_empty() {
-        return format!("No servers running.{sudo_hint}\n");
+        return format!("No servers running{sudo_hint}.\n");
     }
     let mut out = String::from("Running servers:\n");
     out.push_str(&format!("  {:<16} {:<12} {:<20} {:<32} STATUS\n", "ENV", "MODE", "MODULES", "URL"));
@@ -260,6 +260,16 @@ mod tests {
             out.push_str(&format!("== {title}: text\n{}== {title}: json\n{}\n", status_text(list, ". A serve started with sudo is visible only to sudo"), status_json(list)));
         }
         crate::testsupport::golden("output/status.txt", &out);
+    }
+
+    /// The empty listing is one sentence, with or without the sudo hint.
+    #[test]
+    fn no_servers_is_one_sentence() {
+        assert_eq!(status_text(&[], ""), "No servers running.\n");
+        assert_eq!(
+            status_text(&[], ". A serve started with sudo is visible only to sudo"),
+            "No servers running. A serve started with sudo is visible only to sudo.\n"
+        );
     }
 
     #[test]

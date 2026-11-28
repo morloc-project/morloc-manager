@@ -28,7 +28,7 @@ Running servers:
 }
 
 == none: text
-No servers running.. A serve started with sudo is visible only to sudo
+No servers running. A serve started with sudo is visible only to sudo.
 == none: json
 {
   "containers": []
