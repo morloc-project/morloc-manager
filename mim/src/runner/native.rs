@@ -65,7 +65,8 @@ pub(crate) fn native_command(
 /// for it and never taken from the caller.
 fn is_managed(name: &str) -> bool {
     name.starts_with("_MORLOC_")
-        || [crate::envvars::HOME, crate::envvars::STATE, crate::envvars::BIN_LINK].contains(&name)
+        || [crate::envvars::HOME, crate::envvars::STATE, crate::envvars::BIN_LINK, crate::envvars::BIN_LINK_DIR]
+            .contains(&name)
 }
 
 /// Remove from what `cmd` inherits, of the `inherited` names, those mim
@@ -516,7 +517,10 @@ mod tests {
     /// absent. A user's tuning variable passes through.
     #[test]
     fn a_native_launch_takes_none_of_mims_variables_from_its_caller() {
-        let inherited = ["MORLOC_STATE", "MORLOC_HOME", "MORLOC_BIN_LINK", "_MORLOC_ENV", "_MORLOC_X", "MORLOC_TRACE", "PATH"];
+        let inherited = [
+            "MORLOC_STATE", "MORLOC_HOME", "MORLOC_BIN_LINK", "MORLOC_BIN_LINK_DIR", "_MORLOC_ENV", "_MORLOC_X",
+            "MORLOC_TRACE", "PATH",
+        ];
         let mut cmd = Command::new("/bin/true");
         clear_managed(&mut cmd, inherited.iter().map(std::ffi::OsString::from));
         set_env_home(&mut cmd, std::path::Path::new("/env"));
@@ -527,7 +531,7 @@ mod tests {
         let get = |k: &str| envs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         assert_eq!(get("MORLOC_STATE"), Some(Some("/env".to_string())));
         assert_eq!(get("MORLOC_HOME"), Some(Some("/env".to_string())));
-        for removed in ["MORLOC_BIN_LINK", "_MORLOC_ENV", "_MORLOC_X"] {
+        for removed in ["MORLOC_BIN_LINK", "MORLOC_BIN_LINK_DIR", "_MORLOC_ENV", "_MORLOC_X"] {
             assert_eq!(get(removed), Some(None), "{removed}");
         }
         assert_eq!(get("MORLOC_TRACE"), None, "a user's variable is left as it is");

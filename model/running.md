@@ -92,7 +92,7 @@ Code: conforms 2026-11-28
 Tests: a_native_launch_takes_none_of_mims_variables_from_its_caller, a_native_serve_sees_its_environment_and_the_callers_overrides, native_run_launches_are_unchanged
 
 A native launch sets `MORLOC_HOME` and `MORLOC_STATE` to the environment's
-data dir, and sets or removes each variable mim manages (`MORLOC_BIN_LINK`
-and every `_MORLOC_` variable); none of them is taken from the caller. Only
-`-e` overrides them. A build under another state (DEP-13) sets
-`MORLOC_STATE` after the launch.
+data dir, and sets or removes each variable mim manages (`MORLOC_BIN_LINK`,
+`MORLOC_BIN_LINK_DIR` and every `_MORLOC_` variable); none of them is
+taken from the caller. Only `-e` overrides them. A build under another
+state (DEP-13) sets `MORLOC_STATE` after the launch.
