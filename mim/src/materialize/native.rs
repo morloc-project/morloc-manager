@@ -179,7 +179,7 @@ pub(crate) fn materialize_native_env(
 
     // Requirements changed -> `morloc init` below rebuilds and cp/links over the
     // env's morloc-nexus + libmorloc.so.
-    super::refuse_rebuild_while_serving(scope, name, Backend::Native)?;
+    super::refuse_rebuild_while_serving(scope, name)?;
 
     // On a host without a standard FHS (NixOS) build the shared FHS sandbox now;
     // the solve, activation capture, and `morloc init` below all run conda ELFs

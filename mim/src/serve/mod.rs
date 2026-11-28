@@ -28,6 +28,7 @@ pub fn serve_environment(
     image: &str,
     data_dir: &str,
     container_name: &str,
+    launch: &str,
     ports: &[(u16, u16)],
     publish_host: Option<&str>,
     network: Option<&str>,
@@ -59,8 +60,24 @@ pub fn serve_environment(
         );
     }
 
-    // Clean up any existing dead container with this name (silently)
-    let _ = crate::container::container_remove_quiet(engine, container_name);
+    // SERVE-3: a container of this name that this start did not make is
+    // someone else's, whatever its state.
+    match crate::container::inspect_container(engine, container_name) {
+        Ok(None) => {}
+        Ok(Some(_)) => {
+            return Err(ManagerError::EnvError(format!(
+                "a {engine} container named {container_name} already exists, and it is not this \
+                 environment's recorded server. If it is not in use, remove it with \
+                 `{engine} rm -f {container_name}`.",
+                engine = engine.name()
+            )))
+        }
+        Err(why) => {
+            return Err(ManagerError::EnvError(format!(
+                "cannot tell whether a container named {container_name} exists: {why}."
+            )))
+        }
+    }
     // RUN-1: a server holds no capability, so files an earlier docker run
     // wrote as another uid must be the caller's before it can write them.
     if engine == ContainerEngine::Docker {
@@ -84,7 +101,7 @@ pub fn serve_environment(
 
     let suffix = crate::selinux::volume_suffix(crate::selinux::detect_selinux());
     let cfg = serve_run_config(
-        engine, image, data_dir, container_name, ports, publish_host, network, extra_flags, shm_size,
+        engine, image, data_dir, container_name, launch, ports, publish_host, network, extra_flags, shm_size,
         user_env, secret_env, command, mount_home, suffix, platform,
     )?;
 
@@ -97,12 +114,13 @@ pub fn serve_environment(
         eprintln!("[mim] {exe} {}", quoted.join(" "));
     }
 
-    let (status, _stdout, run_err) = container_run(engine, &cfg)?;
+    let (status, stdout, run_err) = container_run(engine, &cfg)?;
     if !status.success() {
-        // `container_run` may have left a partially-created container behind
-        // (e.g., port conflict after container creation). Clean it up so the
-        // next `start` doesn't fail on a name collision.
-        let _ = crate::container::container_remove_quiet(engine, container_name);
+        // A run that failed after creating its container (a port conflict)
+        // leaves it behind; only a container this launch made is removed.
+        if let Some(id) = launched_id(engine, container_name, launch) {
+            let _ = crate::container::container_remove_quiet(engine, &id);
+        }
 
         // Detect port conflict and provide a friendlier error message
         let lower = run_err.to_lowercase();
@@ -128,11 +146,23 @@ pub fn serve_environment(
         });
     }
 
-    // Verify container reached running state
+    // Verify container reached running state. From here on the container
+    // is the one this run made, by the id the engine printed.
+    let id = stdout.lines().last().unwrap_or("").trim().to_string();
+    if id.is_empty() {
+        if let Some(id) = launched_id(engine, container_name, launch) {
+            let _ = crate::container::container_remove_quiet(engine, &id);
+        }
+        return Err(ManagerError::EngineError {
+            engine,
+            code: 1,
+            stderr: format!("{} run printed no container id", engine.name()),
+        });
+    }
     thread::sleep(Duration::from_secs(1));
     let exe = engine_executable(engine);
     let insp_output = Command::new(exe)
-        .args(["inspect", "--format", "{{.State.Status}}", container_name])
+        .args(["inspect", "--format", "{{.State.Status}}", &id])
         .output();
     match insp_output {
         Ok(o) if o.status.success() => {
@@ -144,7 +174,7 @@ pub fn serve_environment(
                 eprintln!("  Status: mim status");
                 Ok(())
             } else {
-                let log_output = Command::new(exe).args(["logs", container_name]).output();
+                let log_output = Command::new(exe).args(["logs", &id]).output();
                 let logs = log_output
                     .map(|o| {
                         let stdout = String::from_utf8_lossy(&o.stdout);
@@ -152,7 +182,7 @@ pub fn serve_environment(
                         format!("{stdout}{stderr}")
                     })
                     .unwrap_or_default();
-                let _ = container_remove(engine, container_name);
+                let _ = container_remove(engine, &id);
                 Err(ManagerError::EngineError {
                     engine,
                     code: 1,
@@ -168,42 +198,58 @@ pub fn serve_environment(
     }
 }
 
-pub fn stop_serve_container(engine: ContainerEngine, verbose: bool, name: &str) -> Result<()> {
-    if matches!(engine, ContainerEngine::Apptainer) {
-        // Existence check is more useful as an error than as a precondition
-        // here: the instance might already be gone from a SIGKILL etc.
-        let running = apptainer_list_serve_instances();
-        if !running.iter().any(|c| c.name == name) {
-            return Err(ManagerError::EnvError(format!(
-                "No serve instance running for '{name}'"
-            )));
-        }
-        if verbose {
-            let exe = engine_executable(engine);
-            eprintln!("[mim] {exe} instance stop {name}");
-        }
-        return apptainer_instance_stop(name);
+/// A mark unique to one launch.
+pub(crate) fn launch_mark() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{}-{nanos}", std::process::id())
+}
+
+/// The id of the container named `name` if launch `launch` made it.
+fn launched_id(engine: ContainerEngine, name: &str, launch: &str) -> Option<String> {
+    match crate::container::inspect_container(engine, name) {
+        Ok(Some(c)) if c.launch == launch => Some(c.id),
+        _ => None,
     }
-    match state::container_serve_probe(engine, name) {
-        crate::container::Probe::Present => {}
-        crate::container::Probe::Absent => {
-            return Err(ManagerError::EnvError(format!("No serve container running for '{name}'")))
-        }
-        crate::container::Probe::Unknown(why) => {
+}
+
+/// SERVE-3: stop and remove the serve `launch` started under `name` in
+/// `store`, by its container's id, never by name.
+pub fn stop_serve_container(store: &ContainerStore, name: &str, launch: &str, verbose: bool) -> Result<()> {
+    let engine = store.engine;
+    let (id, running) = match state::served(store, name, launch) {
+        state::Served::Unknown(why) => {
             return Err(ManagerError::EnvError(format!("cannot tell whether '{name}' is running: {why}.")))
         }
+        state::Served::Gone => {
+            return Err(ManagerError::EnvError(format!("No serve container running for '{name}'")))
+        }
+        state::Served::Running { id: None } => {
+            if verbose {
+                eprintln!("[mim] {} instance stop {name}", engine_executable(engine));
+            }
+            return apptainer_instance_stop(name);
+        }
+        state::Served::Running { id: Some(id) } => (id, true),
+        state::Served::Exited { id } => (id, false),
+    };
+    if running {
+        if verbose {
+            eprintln!("[mim] {} stop {id}", engine_executable(engine));
+        }
+        let (status, err) = container_stop(engine, &id);
+        if !status.success() {
+            return Err(ManagerError::EngineError { engine, code: exit_code_to_int(status), stderr: err });
+        }
     }
-    if verbose {
-        let exe = engine_executable(engine);
-        eprintln!("[mim] {exe} stop {name}");
-    }
-    let (status, err) = container_stop(engine, name);
-    let _ = crate::container::container_remove_quiet(engine, name);
+    let status = crate::container::container_remove_quiet(engine, &id);
     if !status.success() {
         return Err(ManagerError::EngineError {
             engine,
             code: exit_code_to_int(status),
-            stderr: err,
+            stderr: format!("could not remove container {name} ({id})"),
         });
     }
     Ok(())
@@ -350,32 +396,6 @@ fn parse_ps_serve_lines(text: &str) -> Vec<ServeContainerInfo> {
     result
 }
 
-/// Find running serve container names for the current user.
-pub fn find_running_serve_containers(engine: ContainerEngine) -> Vec<String> {
-    if matches!(engine, ContainerEngine::Apptainer) {
-        return apptainer_list_serve_instances()
-            .into_iter()
-            .map(|c| c.name)
-            .collect();
-    }
-    let exe = engine_executable(engine);
-    let filter = format!("name={}", serve_container_prefix());
-    let output = Command::new(exe)
-        .args(["ps", "--filter", &filter, "--format", "{{.Names}}"])
-        .current_dir("/tmp")
-        .output();
-    match output {
-        Ok(o) if o.status.success() => {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .filter(|l| !l.is_empty())
-                .map(|l| l.to_string())
-                .collect()
-        }
-        _ => Vec::new(),
-    }
-}
-
 /// The container a served environment runs in.
 ///
 /// A served pliable environment needs the same three-way mount the run path
@@ -390,6 +410,7 @@ fn serve_run_config(
     image: &str,
     data_dir: &str,
     container_name: &str,
+    launch: &str,
     ports: &[(u16, u16)],
     publish_host: Option<&str>,
     network: Option<&str>,
@@ -414,6 +435,7 @@ fn serve_run_config(
     };
     let serve = crate::runner::launch::Serve {
         name: container_name,
+        launch,
         ports,
         publish_host,
         network,
@@ -540,9 +562,6 @@ fn serve_apptainer_instance(
     secret_env: &[(String, String)],
     command: &[String],
 ) -> Result<()> {
-    // Stop any leftover instance with this name from a previous run.
-    let _ = apptainer_instance_stop(instance_name);
-
     for (h, c) in ports {
         if h != c {
             return Err(ManagerError::EnvError(format!(
@@ -642,18 +661,44 @@ fn apptainer_serve_argv(
     argv
 }
 
-/// Stop a running Apptainer instance by name. Returns Ok(()) when no such
-/// instance exists -- mirrors the pre-emptive cleanup model used by the OCI
-/// path.
+/// Stop the running Apptainer instance `name`.
 pub fn apptainer_instance_stop(name: &str) -> Result<()> {
     let exe = engine_executable(ContainerEngine::Apptainer);
-    let _ = Command::new(exe)
+    let out = Command::new(exe)
         .args(["instance", "stop", name])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+        .output()
+        .map_err(|e| ManagerError::EnvError(format!("cannot run apptainer: {e}")))?;
+    if !out.status.success() {
+        return Err(ManagerError::EngineError {
+            engine: ContainerEngine::Apptainer,
+            code: exit_code_to_int(out.status),
+            stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+        });
+    }
     Ok(())
+}
+
+/// Whether apptainer runs an instance named `name`; Err when it cannot say.
+pub fn apptainer_instance_running(name: &str) -> std::result::Result<bool, String> {
+    let exe = engine_executable(ContainerEngine::Apptainer);
+    let o = Command::new(exe)
+        .args(["instance", "list", "--json"])
+        .current_dir("/tmp")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run apptainer: {e}"))?;
+    if !o.status.success() {
+        return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
+    }
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&o.stdout).map_err(|e| format!("unreadable `apptainer instance list`: {e}"))?;
+    let instances = parsed
+        .get("instances")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "`apptainer instance list` named no instances".to_string())?;
+    Ok(instances.iter().any(|i| i.get("instance").and_then(|v| v.as_str()) == Some(name)))
 }
 
 /// List Apptainer instances whose names begin with the morloc serve prefix.
@@ -846,6 +891,44 @@ mod tests {
     use super::*;
     use crate::test_fixtures::argv_text;
 
+    /// SERVE-3: `start` never replaces a container it did not make; it
+    /// names the container instead.
+    #[test]
+    fn start_refuses_a_name_another_container_holds() {
+        let data = tempfile::tempdir().unwrap();
+        let d = data.path().to_string_lossy().to_string();
+        let cmd = vec!["morloc-nexus".to_string()];
+        let start = || {
+            serve_environment(
+                ContainerEngine::Docker, false, "img", &d, "morloc-serve-u-e", "L", &[(8080, 8080)], None, None, &[],
+                &None, &[], &[], &cmd, None, None,
+            )
+            .unwrap_err()
+            .to_string()
+        };
+        let held = {
+            let _answer = crate::container::test_engine::answer_inspect(Ok("id\tfalse\t<no value>"));
+            start()
+        };
+        assert!(held.contains("`docker rm -f morloc-serve-u-e`"), "{held}");
+        let _engine = crate::container::test_engine::use_program(crate::container::test_engine::UNANSWERING);
+        assert!(start().contains("cannot tell whether a container named morloc-serve-u-e exists"));
+    }
+
+    /// A serve's launch mark is mim's: engine flags cannot set it.
+    #[test]
+    fn engine_flags_cannot_set_the_launch_mark() {
+        let data = tempfile::tempdir().unwrap();
+        let d = data.path().to_string_lossy().to_string();
+        let flags = vec!["--label".to_string(), "morloc.serve.launch=X".to_string()];
+        let err = serve_run_config(
+            ContainerEngine::Docker, "img", &d, "n", "L", &[(8080, 8080)], None, None, &flags, &None, &[], &[],
+            &["morloc-nexus".to_string()], None, "", None,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("is mim's own"), "{err}");
+    }
+
     /// SERVE-6: the container a serve launches, and the Apptainer instance.
     #[test]
     fn serve_launches_are_unchanged() {
@@ -858,7 +941,7 @@ mod tests {
         let mut out = String::new();
         for engine in [ContainerEngine::Podman, ContainerEngine::Docker] {
             let cfg = serve_run_config(
-                engine, "img:1", &d, "morloc-serve-u-e", &[(8080, 8080)], Some("127.0.0.1"), None, &flags,
+                engine, "img:1", &d, "morloc-serve-u-e", "L", &[(8080, 8080)], Some("127.0.0.1"), None, &flags,
                 &Some("2g".to_string()), &user, &secret, &command, None, ":z", Some(Arch::X86_64),
             )
             .unwrap();
@@ -867,7 +950,7 @@ mod tests {
         let mounted_home = format!("{d}/mounted-home");
         std::fs::create_dir_all(&mounted_home).unwrap();
         let cfg = serve_run_config(
-            ContainerEngine::Podman, "img:1", &d, "morloc-serve-u-e", &[(8080, 8080)], None, Some("host"), &[], &None, &[], &[], &command,
+            ContainerEngine::Podman, "img:1", &d, "morloc-serve-u-e", "L", &[(8080, 8080)], None, Some("host"), &[], &None, &[], &[], &command,
             Some(&mounted_home), "", None,
         )
         .unwrap();
@@ -903,7 +986,7 @@ mod tests {
         let secret = vec![(crate::envvars::MCP_TOKEN.to_string(), "tok-123".to_string())];
         let cmd = vec!["morloc-nexus".to_string()];
         let cfg = serve_run_config(
-            ContainerEngine::Podman, "img", &data_dir, "n", &[(8080, 8080)], None, None, &[], &None, &[], &secret, &cmd,
+            ContainerEngine::Podman, "img", &data_dir, "n", "L", &[(8080, 8080)], None, None, &[], &None, &[], &secret, &cmd,
             None, "", None,
         )
         .unwrap();
@@ -918,7 +1001,7 @@ mod tests {
         let data_dir = tmp.path().to_string_lossy().to_string();
         let cmd = vec!["morloc-nexus".to_string(), "router".to_string()];
         let cfg = serve_run_config(
-            ContainerEngine::Podman, "img", &data_dir, "morloc-serve-dev", &[(8080, 8080)], None, None, &[], &None, &[],
+            ContainerEngine::Podman, "img", &data_dir, "morloc-serve-dev", "L", &[(8080, 8080)], None, None, &[], &None, &[],
             &[], &cmd, None, ":z", None,
         )
         .unwrap();

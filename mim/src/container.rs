@@ -168,6 +168,28 @@ pub mod test_engine {
     /// socket is down does.
     pub const UNANSWERING: &str = "/usr/bin/false";
 
+    thread_local! {
+        static INSPECT: Cell<Option<Result<&'static str, &'static str>>> = const { Cell::new(None) };
+    }
+
+    /// Answer every container inspect of this thread with `answer`, the
+    /// engine's output or its error, until the guard drops.
+    pub fn answer_inspect(answer: Result<&'static str, &'static str>) -> InspectGuard {
+        InspectGuard(INSPECT.with(|c| c.replace(Some(answer))))
+    }
+
+    pub(crate) fn inspect_answer() -> Option<Result<String, String>> {
+        INSPECT.with(Cell::get).map(|a| a.map(str::to_string).map_err(str::to_string))
+    }
+
+    pub struct InspectGuard(Option<Result<&'static str, &'static str>>);
+
+    impl Drop for InspectGuard {
+        fn drop(&mut self) {
+            INSPECT.with(|c| c.set(self.0));
+        }
+    }
+
     pub struct Guard(Option<&'static str>);
 
     impl Drop for Guard {
@@ -384,6 +406,125 @@ pub fn container_remove_quiet(engine: ContainerEngine, name_or_id: &str) -> Exit
             code
         }
         ArgStyle::Apptainer => no_op_exit_status(),
+    }
+}
+
+/// SERVE-3: the store this invocation reaches `engine` in. Err names why it
+/// cannot be told.
+pub fn current_store(engine: ContainerEngine) -> Result<crate::types::ContainerStore, String> {
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let endpoint = match engine {
+        ContainerEngine::Docker => {
+            let config_dir = var("DOCKER_CONFIG")
+                .map(std::path::PathBuf::from)
+                .or_else(|| dirs::home_dir().map(|h| h.join(".docker")));
+            let config = config_dir.and_then(|d| fs::read_to_string(d.join("config.json")).ok());
+            docker_endpoint(&var, config.as_deref())
+        }
+        ContainerEngine::Podman => podman_endpoint(&var, |args| {
+            let (status, out, err) = run_process_quiet(
+                engine_executable(engine),
+                &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+            );
+            if status.success() { Ok(out) } else { Err(format!("`podman {}` failed: {}", args.join(" "), err.trim())) }
+        })?,
+        ContainerEngine::Apptainer => "local".to_string(),
+    };
+    Ok(crate::types::ContainerStore { engine, uid: nix::unistd::geteuid().as_raw(), endpoint })
+}
+
+/// Docker's endpoint: `DOCKER_HOST`, else `DOCKER_CONTEXT`, else the config
+/// file's current context, else the default context.
+fn docker_endpoint(var: &dyn Fn(&str) -> Option<String>, config_json: Option<&str>) -> String {
+    if let Some(host) = var("DOCKER_HOST") {
+        return format!("host {host}");
+    }
+    let context = var("DOCKER_CONTEXT").or_else(|| {
+        let config: serde_json::Value = serde_json::from_str(config_json?).ok()?;
+        config.get("currentContext")?.as_str().filter(|c| !c.is_empty()).map(str::to_string)
+    });
+    match context {
+        Some(c) if c != "default" => format!("context {c}"),
+        _ => "default".to_string(),
+    }
+}
+
+/// Podman's endpoint: the remote service its variables name, else the
+/// local storage or default connection podman itself reports.
+fn podman_endpoint(
+    var: &dyn Fn(&str) -> Option<String>,
+    ask: impl Fn(&[&str]) -> Result<String, String>,
+) -> Result<String, String> {
+    let named: Vec<String> = [("CONTAINER_HOST", "host"), ("CONTAINER_CONNECTION", "connection")]
+        .iter()
+        .filter_map(|(k, what)| var(k).map(|v| format!("{what} {v}")))
+        .collect();
+    if !named.is_empty() {
+        return Ok(named.join(", "));
+    }
+    let info = ask(&["info", "--format", "{{.Host.ServiceIsRemote}}\t{{.Store.GraphRoot}}"])?;
+    match info.trim().split_once('\t') {
+        Some(("false", root)) => Ok(format!("storage {root}")),
+        Some(("true", root)) => {
+            let list = ask(&["system", "connection", "list", "--format", "{{.Name}}\t{{.Default}}"])?;
+            list.lines()
+                .filter_map(|l| l.split_once('\t'))
+                .find(|(_, default)| default.trim() == "true")
+                .map(|(name, _)| format!("connection {name}, storage {root}"))
+                .ok_or_else(|| "podman is a remote client with no default connection".to_string())
+        }
+        _ => Err(format!("podman did not say where it keeps its containers (said {:?})", info.trim())),
+    }
+}
+
+/// The label a serve container carries its launch's mark in.
+pub const LAUNCH_LABEL: &str = "morloc.serve.launch";
+
+/// What an OCI engine says of a container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inspected {
+    pub id: String,
+    pub running: bool,
+    /// The launch mark it carries, if any.
+    pub launch: String,
+}
+
+/// Ask an OCI engine about container `name`: `None` when it has none. Err
+/// when it cannot say, including when the engine program cannot be run.
+pub fn inspect_container(engine: ContainerEngine, name: &str) -> Result<Option<Inspected>, String> {
+    let format = format!("{{{{.Id}}}}\t{{{{.State.Running}}}}\t{{{{index .Config.Labels \"{LAUNCH_LABEL}\"}}}}");
+    #[cfg(test)]
+    let answer = test_engine::inspect_answer();
+    #[cfg(not(test))]
+    let answer: Option<Result<String, String>> = None;
+    let answer = match answer {
+        Some(a) => a,
+        None => match Command::new(engine_executable(engine))
+            .args(["container", "inspect", "--format", &format, name])
+            .stdin(Stdio::null())
+            .output()
+        {
+            Err(e) => return Err(format!("cannot run {}: {e}", engine.name())),
+            Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).to_string()),
+            Ok(o) => Err(String::from_utf8_lossy(&o.stderr).to_string()),
+        },
+    };
+    match answer {
+        Ok(out) => {
+            let mut fields = out.trim().splitn(3, '\t');
+            match (fields.next(), fields.next(), fields.next()) {
+                (Some(id), Some(running), launch) if !id.is_empty() => Ok(Some(Inspected {
+                    id: id.to_string(),
+                    running: running == "true",
+                    launch: launch.unwrap_or("").to_string(),
+                })),
+                _ => Err(format!("{} said nothing readable of {name}", engine.name())),
+            }
+        }
+        // A connection error can say "no such host" or "not known"; only
+        // this answers for the container.
+        Err(err) if err.to_lowercase().contains("no such container") => Ok(None),
+        Err(err) => Err(err.trim().to_string()),
     }
 }
 
@@ -1579,5 +1720,68 @@ mod tests {
         let args = build_run_args(ContainerEngine::Apptainer, &[], &cfg);
         assert!(!args.iter().any(|a| a == "--shm-size"));
         assert!(!args.iter().any(|a| a == "1g"));
+    }
+
+    /// Docker's endpoint follows docker's own order: host, context variable,
+    /// config file, default; naming the default context is the default.
+    #[test]
+    fn docker_is_reached_at_its_host_then_its_context() {
+        let none = |_: &str| None;
+        let vars = |host: Option<&'static str>, ctx: Option<&'static str>| {
+            move |k: &str| match k {
+                "DOCKER_HOST" => host.map(str::to_string),
+                "DOCKER_CONTEXT" => ctx.map(str::to_string),
+                _ => None,
+            }
+        };
+        let config = Some(r#"{"currentContext": "colima"}"#);
+        assert_eq!(docker_endpoint(&none, None), "default");
+        assert_eq!(docker_endpoint(&none, config), "context colima");
+        assert_eq!(docker_endpoint(&none, Some(r#"{"currentContext": "default"}"#)), "default");
+        assert_eq!(docker_endpoint(&vars(None, Some("desktop")), config), "context desktop");
+        assert_eq!(docker_endpoint(&vars(Some("unix:///s"), Some("desktop")), config), "host unix:///s");
+    }
+
+    /// Podman is local unless a variable or its remote client's default
+    /// connection says otherwise; an answer it does not give is no endpoint.
+    #[test]
+    fn podman_is_reached_locally_or_at_its_default_connection() {
+        let none = |_: &str| None;
+        let answers = |info: &'static str| {
+            move |args: &[&str]| -> Result<String, String> {
+                Ok(if args[0] == "info" { info.to_string() } else { "a\tfalse\nm-root\ttrue\n".to_string() })
+            }
+        };
+        assert_eq!(podman_endpoint(&none, answers("false\t/s\n")).unwrap(), "storage /s");
+        assert_eq!(podman_endpoint(&none, answers("true\t/v\n")).unwrap(), "connection m-root, storage /v");
+        assert!(podman_endpoint(&none, answers("")).is_err());
+        assert!(podman_endpoint(&none, |_: &[&str]| Err("down".to_string())).is_err());
+        let conn = |k: &str| (k == "CONTAINER_CONNECTION").then(|| "m".to_string());
+        assert_eq!(podman_endpoint(&conn, answers("true\t/v")).unwrap(), "connection m");
+        let both = |k: &str| Some(format!("{k}-value"));
+        assert_eq!(
+            podman_endpoint(&both, answers("true\t/v")).unwrap(),
+            "host CONTAINER_HOST-value, connection CONTAINER_CONNECTION-value"
+        );
+    }
+
+    /// A container is read from one inspect; an engine that cannot be run
+    /// or answers unreadably cannot say, and only "no such" is no container.
+    #[test]
+    fn a_container_is_inspected_for_its_id_state_and_launch() {
+        let inspect = |answer| {
+            let _answer = test_engine::answer_inspect(answer);
+            inspect_container(ContainerEngine::Docker, "c")
+        };
+        let found = inspect(Ok("abc\ttrue\tL\n")).unwrap().unwrap();
+        assert_eq!(found, Inspected { id: "abc".to_string(), running: true, launch: "L".to_string() });
+        assert!(!inspect(Ok("abc\tfalse\t<no value>")).unwrap().unwrap().running);
+        assert_eq!(inspect(Err("Error: No such container: c")).unwrap(), None);
+        assert!(inspect(Err("permission denied")).is_err());
+        assert!(inspect(Err("dial tcp: lookup h: no such host")).is_err());
+        assert!(inspect(Err("connect: no such file or directory")).is_err());
+        assert!(inspect(Err("ssh: Name or service not known")).is_err());
+        assert!(inspect(Ok("")).is_err());
+        assert!(inspect_container(ContainerEngine::Docker, "c").is_err(), "no engine program");
     }
 }

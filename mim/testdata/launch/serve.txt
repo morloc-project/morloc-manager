@@ -42,6 +42,8 @@ MORLOC_MCP_TOKEN
 --security-opt
 no-new-privileges
 -d
+--label
+morloc.serve.launch=L
 -e
 A=flag
 --platform
@@ -96,6 +98,8 @@ MORLOC_MCP_TOKEN
 --security-opt
 no-new-privileges
 -d
+--label
+morloc.serve.launch=L
 -e
 A=flag
 --platform
@@ -144,6 +148,8 @@ _MORLOC_IMMUTABLE=on
 --security-opt
 no-new-privileges
 -d
+--label
+morloc.serve.launch=L
 img:1
 morloc-nexus
 --router

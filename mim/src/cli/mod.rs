@@ -65,7 +65,7 @@ use crate::serve::plan::{
     resolve_serve_spec, validate_allow_module,
 };
 use crate::serve::state::{
-    env_serve_probe, find_running_serve_container, require_not_serving, stop_by_handle, stop_serve,
+    env_serve_probe, require_not_serving, sole_recorded_serve, stop_by_handle, stop_serve,
 };
 use crate::types::{*};
 use crate::refusal::{self, dev_is_local_scope_only, refuse, Requested, Setting, Substrate};
@@ -723,7 +723,7 @@ Examples:
   mim logs --env myenv
   mim logs -f --env myenv     # follow mode")]
     Logs {
-        /// Environment whose logs to stream (default: the default environment)
+        /// Environment whose logs to stream (default: the only one serving)
         #[arg(long)]
         env: Option<String>,
         /// Follow log output
@@ -1995,7 +1995,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             // retires the container name it was launched under.
             if let Some(new) = &new_name {
                 environment::validate_rename(env_scope, &env_name, new, &ec)?;
-                require_not_serving(env_scope, &env_name, ec.backend, format!(
+                require_not_serving(env_scope, &env_name, format!(
                     "environment '{env_name}' is being served; stop it first with \
                      'mim stop --env {env_name}', then rename it."
                 ))?;
@@ -2513,7 +2513,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             // still probed via the env's backend, so a container serve is not
             // silently replaced.
             environment::require_built(&env_name, &ec)?;
-            serve::state::clear_for_start(env_scope, &env_name, &ec, force, verbose)?;
+            serve::state::clear_for_start(env_scope, &env_name, force, verbose)?;
             // Backend-neutral orchestration: WHAT to serve (a --mcp one-off or the
             // exposed set) + the port. One listener serves both adapters; MCP
             // defaults to 9000, API-only to 8080, auto-picking a free port.
@@ -2575,7 +2575,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 host: url_host.clone(),
                 port: host_port,
                 token_required: eff_token.is_some(),
-                handle: Some(handle.clone()),
+                handle: handle.clone(),
             };
             if let Err(e) = cfg::write_serve_runtime(env_scope, &env_name, &record) {
                 let _ = stop_by_handle(&handle, verbose);
@@ -2591,66 +2591,45 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
 
         // ---- stop ----
         Cmd::Stop { env, forget } => {
-            let (env_name, env_scope, ec) = resolve_env_or_default(env)?;
+            let (env_name, env_scope, _) = resolve_env_or_default(env)?;
             require_env_writable(env_scope, &env_name, "`mim stop`")?;
-            stop_serve(env_scope, &env_name, &ec, forget, verbose)
+            stop_serve(env_scope, &env_name, forget, verbose)
         }
 
         // ---- logs ----
         Cmd::Logs { env, follow } => {
-            // Native serve: if the resolved/default env is serving natively, tail
-            // its host logfile. Falls through to the container path otherwise.
-            if let Ok((en, sc, _)) = resolve_env_or_default(env.clone()) {
-                if let Some(rt) = cfg::read_serve_runtime(sc, &en) {
-                    if matches!(rt.handle, Some(ServeHandle::Native { .. })) {
-                        let log_path = cfg::env_data_dir(sc, &en).join("logs").join("serve.log");
-                        return tail_file(&log_path, follow);
-                    }
+            // SERVE-7: the record names the server, its backend and its store.
+            let (env_name, scope) = match env {
+                Some(n) => {
+                    let (en, sc, _) = resolve_env_or_default(Some(n))?;
+                    (en, sc)
                 }
-            }
-            let (container_name, engine, logs_dir) = if let Some(ref n) = env {
-                let (env_name, scope, ec) = resolve_env_or_default(Some(n.clone()))?;
-                // A live native serve was already handled above via its handle;
-                // a native env reaching here is not serving, so there are no
-                // container logs to show (report that rather than an engine error).
-                let engine = ec.backend.container_engine().ok_or_else(|| {
-                    ManagerError::EnvError(format!("No serve running for environment '{n}'"))
-                })?;
-                // The recorded name, not one derived from the caller: a serve
-                // started by root (a system environment) is named after its
-                // starter.
-                let cname = match cfg::read_serve_runtime(scope, &env_name)
-                    .and_then(|rt| rt.handle)
-                {
-                    Some(ServeHandle::Container { name, .. }) => name,
-                    _ => serve::serve_container_name(n),
-                };
-                match serve::state::container_serve_probe(engine, &cname) {
-                    container::Probe::Present => {}
-                    container::Probe::Absent => {
-                        return Err(ManagerError::EnvError(format!(
-                            "No serve container running for environment '{n}'{}",
-                            sudo_hint()
-                        )))
-                    }
-                    container::Probe::Unknown(why) => {
-                        return Err(ManagerError::EnvError(format!(
-                            "cannot tell whether environment '{n}' is serving: {why}."
-                        )))
-                    }
+                None => {
+                    let (sc, en) = sole_recorded_serve()?;
+                    (en, sc)
                 }
-                (cname, engine, cfg::env_data_dir(scope, &env_name).join("logs"))
-            } else {
-                let (cname, engine) = find_running_serve_container()?;
-                // Resolve the env's data dir for its captured daemon logs; fall
-                // back to the Local scope if the env can't be resolved (display
-                // only -- worst case the per-daemon logs are simply omitted).
-                let env_name = serve::env_name_from_container(&cname).to_string();
-                let logs_dir = match resolve_env_or_default(Some(env_name.clone())) {
-                    Ok((en, sc, _)) => cfg::env_data_dir(sc, &en).join("logs"),
-                    Err(_) => cfg::env_data_dir(Scope::Local, &env_name).join("logs"),
-                };
-                (cname, engine, logs_dir)
+            };
+            let not_serving = || {
+                ManagerError::EnvError(format!("No serve running for environment '{env_name}'{}", sudo_hint()))
+            };
+            let rt = cfg::read_serve_runtime(scope, &env_name)?.ok_or_else(not_serving)?;
+            let logs_dir = cfg::env_data_dir(scope, &env_name).join("logs");
+            let (container_name, engine) = match rt.handle {
+                ServeHandle::Native { .. } => return tail_file(&logs_dir.join("serve.log"), follow),
+                ServeHandle::Container { name, launch, store } => {
+                    // An exited container's logs say why it stopped.
+                    let target = match serve::state::served(&store, &name, &launch) {
+                        serve::state::Served::Running { id } => id.unwrap_or(name),
+                        serve::state::Served::Exited { id } => id,
+                        serve::state::Served::Gone => return Err(not_serving()),
+                        serve::state::Served::Unknown(why) => {
+                            return Err(ManagerError::EnvError(format!(
+                                "cannot tell whether environment '{env_name}' is serving: {why}."
+                            )))
+                        }
+                    };
+                    (target, store.engine)
+                }
             };
             // Surface the router-captured per-daemon stderr first (startup
             // crashes that the engine's own container logs may not show), then
@@ -2693,15 +2672,15 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
 
         // ---- eval ----
         Cmd::Eval { expr, env, port, auth_token } => {
-            let (env_name, scope, ec) = resolve_env_or_default(env)?;
+            let (env_name, scope, _) = resolve_env_or_default(env)?;
             // Backend-neutral: eval is an HTTP client, and a native serve is as
             // valid a target as a container one.
-            if env_serve_probe(scope, &env_name, ec.backend) == container::Probe::Absent {
+            if env_serve_probe(scope, &env_name) == container::Probe::Absent {
                 return Err(ManagerError::EnvError(format!(
                     "No server running for '{env_name}'. Start with: mim start --env {env_name}"
                 )));
             }
-            let rt = cfg::read_serve_runtime(scope, &env_name);
+            let rt = cfg::read_serve_runtime(scope, &env_name)?;
             eval_against_serve(&env_name, &expr, port, auth_token, rt.as_ref())
         }
 
@@ -3852,14 +3831,48 @@ mod tests {
             host: "127.0.0.1".to_string(),
             port: 9000,
             token_required: false,
-            handle: Some(ServeHandle::Container {
-                engine: ContainerEngine::Podman,
+            handle: ServeHandle::Container {
                 name: "morloc-serve-test-no-such-container".to_string(),
-            }),
+                launch: "L".to_string(),
+                store: container::current_store(ContainerEngine::Docker).unwrap(),
+            },
         };
         cfg::write_serve_runtime(Scope::Local, "gone", &record).unwrap();
+        let err = dispatch_args(&["mim", "stop", "--env", "gone"]).unwrap_err().to_string();
+        assert!(err.contains("cannot run docker"), "an engine that cannot be run says nothing: {err}");
+        assert!(cfg::read_serve_runtime(Scope::Local, "gone").unwrap().is_some());
+        let _answer = container::test_engine::answer_inspect(Err("Error: No such container: x"));
         dispatch_args(&["mim", "stop", "--env", "gone"]).unwrap();
-        assert!(cfg::read_serve_runtime(Scope::Local, "gone").is_none());
+        assert!(cfg::read_serve_runtime(Scope::Local, "gone").unwrap().is_none());
+    }
+
+    /// SERVE-7: `logs` looks for the server where its record says it was
+    /// started, not in the environment's current backend.
+    #[test]
+    fn logs_look_in_the_store_the_serve_was_started_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(tmp.path());
+        let ec = EnvironmentConfig::new_backend(
+            "e".to_string(), Backend::Container(ContainerEngine::Podman), "base:1".to_string(), None, None,
+            Vec::new(), Vec::new(),
+        );
+        cfg::write_env_config(Scope::Local, "e", &ec).unwrap();
+        let mut store = container::current_store(ContainerEngine::Docker).unwrap();
+        store.uid += 1;
+        let record = ServeRuntime {
+            mcp: Vec::new(),
+            api: vec!["m".to_string()],
+            eval: false,
+            host: "127.0.0.1".to_string(),
+            port: 9000,
+            token_required: false,
+            handle: ServeHandle::Container { name: "morloc-serve-x-e".to_string(), launch: "L".to_string(), store },
+        };
+        cfg::write_serve_runtime(Scope::Local, "e", &record).unwrap();
+        let err = dispatch_args(&["mim", "logs", "--env", "e"]).unwrap_err().to_string();
+        assert!(err.contains("this run reaches docker as uid"), "{err}");
+        let err = dispatch_args(&["mim", "logs"]).unwrap_err().to_string();
+        assert!(err.contains("cannot tell whether these environments are serving. Name one with --env:\n  e"), "{err}");
     }
 
     /// SERVE-3: a record mim cannot verify makes `stop` refuse, naming the
@@ -3887,15 +3900,15 @@ mod tests {
             host: "127.0.0.1".to_string(),
             port: 9000,
             token_required: false,
-            handle: Some(ServeHandle::Native { pid, pgid: pid, start: None, boot: None }),
+            handle: ServeHandle::Native { pid, pgid: pid, start: None, boot: None },
         };
         cfg::write_serve_runtime(Scope::Local, "n", &record).unwrap();
         let err = dispatch_args(&["mim", "stop", "--env", "n"]).unwrap_err().to_string();
-        let kept = cfg::read_serve_runtime(Scope::Local, "n").is_some();
+        let kept = cfg::read_serve_runtime(Scope::Local, "n").unwrap().is_some();
         let start_err = dispatch_args(&["mim", "start", "--env", "n"]).unwrap_err().to_string();
         let alive_after_stop = child.try_wait().unwrap().is_none();
         dispatch_args(&["mim", "stop", "--env", "n", "--forget"]).unwrap();
-        let forgotten = cfg::read_serve_runtime(Scope::Local, "n").is_none();
+        let forgotten = cfg::read_serve_runtime(Scope::Local, "n").unwrap().is_none();
         let alive_after_forget = child.try_wait().unwrap().is_none();
         let _ = child.kill();
         let _ = child.wait();

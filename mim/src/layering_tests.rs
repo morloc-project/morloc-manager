@@ -334,7 +334,7 @@ const OUTPUT_SITES: &[(&str, usize)] = &[
     ("runtime_source.rs", 1),
     ("serve/eval.rs", 1),
     ("serve/mod.rs", 24),
-    ("serve/state.rs", 4),
+    ("serve/state.rs", 3),
 ];
 
 fn output_sites(code: &str) -> usize {

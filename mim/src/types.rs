@@ -876,14 +876,30 @@ pub struct EnvInputs {
     pub lang_pins: Vec<(String, Option<String>)>,
 }
 
+/// SERVE-3: the container store a serve lives in: the engine, the effective
+/// uid that reached it, and the endpoint it was reached at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerStore {
+    pub engine: ContainerEngine,
+    pub uid: u32,
+    pub endpoint: String,
+}
+
+impl std::fmt::Display for ContainerStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} as uid {} at {}", self.engine.name(), self.uid, self.endpoint)
+    }
+}
+
 /// How a running serve was launched -- the authority for stop/status/logs, which
 /// dispatch on this stored handle rather than the environment's current backend
 /// (so migrating an env or serving it two ways never strands a server).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "backend", rename_all = "lowercase")]
 pub enum ServeHandle {
-    /// A container/apptainer instance, torn down by engine + name.
-    Container { engine: ContainerEngine, name: String },
+    /// A container or apptainer instance, by name, in the store it was
+    /// started in, carrying its launch's mark.
+    Container { name: String, launch: String, store: ContainerStore },
     /// A detached host process group (native backend), torn down by killing
     /// pgid. `start` (the leader's start time as the kernel reports it) and
     /// `boot` (the boot id) tell our leader from a later process that reused
@@ -910,12 +926,7 @@ pub struct ServeRuntime {
     pub port: u16,
     #[serde(default)]
     pub token_required: bool,
-    /// The launch handle. `Option` for backward compatibility with serve records
-    /// written before this field existed (an in-flight serve during upgrade);
-    /// when absent, stop/status/logs fall back to deriving the target from the
-    /// environment's backend.
-    #[serde(default)]
-    pub handle: Option<ServeHandle>,
+    pub handle: ServeHandle,
 }
 
 impl ServeRuntime {
@@ -1013,7 +1024,7 @@ mod exposure_tests {
             host: "127.0.0.1".into(),
             port: 9000,
             token_required: false,
-            handle: None,
+            handle: ServeHandle::Native { pid: 1, pgid: 1, start: None, boot: None },
         };
         assert_eq!(r.mode(), "mcp+api+eval");
         assert_eq!(r.modules_summary(), "align,dna");
@@ -1021,7 +1032,7 @@ mod exposure_tests {
         let empty = ServeRuntime {
             mcp: vec![], api: vec![], eval: false,
             host: "h".into(), port: 8080, token_required: true,
-            handle: None,
+            handle: ServeHandle::Native { pid: 1, pgid: 1, start: None, boot: None },
         };
         assert_eq!(empty.mode(), "-");
         assert_eq!(empty.modules_summary(), "-");

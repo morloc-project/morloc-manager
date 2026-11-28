@@ -183,27 +183,23 @@ pub fn remove_environment(engine: Option<ContainerEngine>, scope: Scope, name: &
     // DEP-4
     let _lock = lock_if_present(&config::env_data_dir(scope, name))?;
 
-    match config::read_serve_runtime(scope, name).and_then(|rt| rt.handle) {
+    // SERVE-3: only the container the record names, in the store it names.
+    match config::read_serve_runtime(scope, name)?.map(|rt| rt.handle) {
         Some(ServeHandle::Native { pid, pgid, start, boot }) => {
             if let crate::serve::leader::NativeStop::Stale(why) = crate::serve::leader::stop_native_serve(pid, pgid, start, boot.as_deref())? {
                 eprintln!("'{name}' was not serving: {why}.");
             }
         }
-        Some(ServeHandle::Container { engine: e, name: recorded }) => {
-            remove_engine_object(e, "container", &recorded, || {
-                let _ = container::container_stop(e, &recorded);
-                let _ = container::container_remove_quiet(e, &recorded);
-            })?
-        }
-        None => {
-            if let Some(engine) = engine {
-                let cname = serve::serve_container_name(name);
-                remove_engine_object(engine, "container", &cname, || {
-                    let _ = container::container_stop(engine, &cname);
-                    let _ = container::container_remove_quiet(engine, &cname);
-                })?;
+        Some(ServeHandle::Container { name: recorded, launch, store }) => match serve::state::served(&store, &recorded, &launch) {
+            serve::state::Served::Unknown(why) => {
+                return Err(ManagerError::EnvError(format!(
+                    "cannot tell whether '{name}' is serving: {why}. Nothing was removed."
+                )))
             }
-        }
+            serve::state::Served::Gone => {}
+            _ => serve::stop_serve_container(&store, &recorded, &launch, false)?,
+        },
+        None => {}
     }
 
     if let (Some(ContainerEngine::Docker), Some(img)) = (engine, ec.built_image.as_deref()) {
@@ -1011,7 +1007,7 @@ mod tests {
             host: "127.0.0.1".to_string(),
             port: 9000,
             token_required: false,
-            handle: Some(crate::serve::leader::native_serve_handle(pid)),
+            handle: crate::serve::leader::native_serve_handle(pid),
         };
         config::write_serve_runtime(Scope::Local, "srv", &record).unwrap();
         remove_environment(None, Scope::Local, "srv").unwrap();

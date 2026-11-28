@@ -10,33 +10,42 @@ use crate::serve::leader::stop_native_serve;
 use crate::serve::leader::NativeStop;
 use crate::serve::leader::sudo_hint;
 
-/// Find exactly one running morloc-serve-* container across all engines.
-/// Returns (container_name, engine). Errors if zero or multiple found.
-pub(crate) fn find_running_serve_container() -> Result<(String, ContainerEngine)> {
-    let mut found: Vec<(String, ContainerEngine)> = Vec::new();
-    for engine in [
-        ContainerEngine::Podman,
-        ContainerEngine::Docker,
-        ContainerEngine::Apptainer,
-    ] {
-        if container::engine_installed(engine) {
-            for name in serve::find_running_serve_containers(engine) {
-                found.push((name, engine));
+/// The one environment with a server, running or exited, for a command
+/// given no environment. Servers this run cannot see are named only when
+/// there is no other.
+pub(crate) fn sole_recorded_serve() -> Result<(Scope, String)> {
+    let mut seen = Vec::new();
+    let mut unknown = Vec::new();
+    for scope in [Scope::Local, Scope::System] {
+        for env in cfg::list_env_names(scope) {
+            let state = match cfg::read_serve_runtime(scope, &env) {
+                Ok(None) => continue,
+                Err(_) => container::Probe::Unknown(String::new()),
+                Ok(Some(rt)) => match &rt.handle {
+                    ServeHandle::Container { name, launch, store } => match served(store, name, launch) {
+                        Served::Running { .. } | Served::Exited { .. } => container::Probe::Present,
+                        Served::Gone => container::Probe::Absent,
+                        Served::Unknown(why) => container::Probe::Unknown(why),
+                    },
+                    handle => serve_handle_probe(handle),
+                },
+            };
+            match state {
+                container::Probe::Present => seen.push((scope, env)),
+                container::Probe::Unknown(_) => unknown.push((scope, env)),
+                container::Probe::Absent => {}
             }
         }
     }
-    match found.len() {
-        0 => Err(ManagerError::EnvError(
-            "No morloc serve containers running".to_string(),
-        )),
-        1 => Ok(found.into_iter().next().unwrap()),
-        _ => {
-            let names: Vec<String> = found.iter().map(|(n, _)| n.clone()).collect();
-            Err(ManagerError::EnvError(format!(
-                "Multiple serve containers running. Specify one explicitly:\n  {}",
-                names.join("\n  ")
-            )))
-        }
+    let several = |found: &[(Scope, String)], what: &str| {
+        let names: Vec<&str> = found.iter().map(|(_, n)| n.as_str()).collect();
+        ManagerError::EnvError(format!("{what}. Name one with --env:\n  {}", names.join("\n  ")))
+    };
+    match (seen.len(), unknown.len()) {
+        (1, _) => Ok(seen.remove(0)),
+        (0, 0) => Err(ManagerError::EnvError(format!("No server running{}", sudo_hint()))),
+        (0, _) => Err(several(&unknown, "mim cannot tell whether these environments are serving")),
+        _ => Err(several(&seen, "Several environments have a server")),
     }
 }
 
@@ -69,7 +78,7 @@ pub(crate) fn running_servers(verbose: bool) -> Vec<serve::ServeContainerInfo> {
 /// where the engine shows no port. The environment's name comes from the
 /// container's, which is not a path until it is a valid environment name.
 fn fill_from_record(c: &mut serve::ServeContainerInfo) {
-    let rt = cfg::find_env_scope(&c.env).ok().and_then(|scope| cfg::read_serve_runtime(scope, &c.env));
+    let rt = cfg::find_env_scope(&c.env).ok().and_then(|scope| cfg::read_serve_runtime(scope, &c.env).ok().flatten());
     if let Some(rt) = rt {
         c.mode = rt.mode();
         c.modules = rt.modules_summary();
@@ -79,30 +88,36 @@ fn fill_from_record(c: &mut serve::ServeContainerInfo) {
 
 /// Serves currently running according to each environment's serve record: every
 /// live native one, and every live container one, including those a name-prefix
-/// query of the engine misses because someone else started them.
+/// query of the engine misses because someone else started them. A record
+/// that cannot be read, or whose server cannot be probed, is listed unknown.
 pub(crate) fn recorded_running_serves() -> Vec<serve::ServeContainerInfo> {
     let mut out = Vec::new();
     for scope in [Scope::Local, Scope::System] {
         for env in cfg::list_env_names(scope) {
-            let Some(rt) = cfg::read_serve_runtime(scope, &env) else { continue };
-            let (name, status) = match &rt.handle {
-                Some(ServeHandle::Native { pid, pgid, start, boot }) => {
-                    match native_serve_probe(*pid, *pgid, *start, boot.as_deref()) {
-                        container::Probe::Present => {
-                            (format!("native:{env}"), format!("running (native, pid {pid})"))
-                        }
-                        container::Probe::Unknown(_) => {
-                            (format!("native:{env}"), format!("unknown (native, pid {pid})"))
-                        }
-                        container::Probe::Absent => continue,
-                    }
+            let rt = match cfg::read_serve_runtime(scope, &env) {
+                Ok(Some(rt)) => rt,
+                Ok(None) => continue,
+                Err(_) => {
+                    out.push(serve::ServeContainerInfo {
+                        name: "-".to_string(),
+                        env: env.clone(),
+                        ports: "-".to_string(),
+                        status: "unknown (unreadable serve record)".to_string(),
+                        mode: "-".to_string(),
+                        modules: "-".to_string(),
+                        url: "-".to_string(),
+                    });
+                    continue;
                 }
-                Some(ServeHandle::Container { engine, name }) => match container_serve_probe(*engine, name) {
-                    container::Probe::Present => (name.clone(), format!("running ({})", engine.name())),
-                    container::Probe::Unknown(_) => (name.clone(), format!("unknown ({})", engine.name())),
-                    container::Probe::Absent => continue,
-                },
-                None => continue,
+            };
+            let (name, what) = match &rt.handle {
+                ServeHandle::Native { pid, .. } => (format!("native:{env}"), format!("native, pid {pid}")),
+                ServeHandle::Container { name, store, .. } => (name.clone(), store.engine.name().to_string()),
+            };
+            let status = match serve_handle_probe(&rt.handle) {
+                container::Probe::Present => format!("running ({what})"),
+                container::Probe::Unknown(_) => format!("unknown ({what})"),
+                container::Probe::Absent => continue,
             };
             out.push(serve::ServeContainerInfo {
                 name,
@@ -129,48 +144,96 @@ pub(crate) fn serve_handle_probe(handle: &ServeHandle) -> container::Probe {
         ServeHandle::Native { pid, pgid, start, boot } => {
             native_serve_probe(*pid, *pgid, *start, boot.as_deref())
         }
-        ServeHandle::Container { engine, name } => container_serve_probe(*engine, name),
+        ServeHandle::Container { name, launch, store } => container_serve_probe(store, name, launch),
     }
 }
 
-/// A container serve's probe; an engine that cannot answer is named as such.
-pub(crate) fn container_serve_probe(engine: ContainerEngine, name: &str) -> container::Probe {
-    match container::probe(engine, "container", name) {
-        container::Probe::Unknown(why) => container::Probe::Unknown(format!(
-            "the container engine did not answer ({why}). Retry where the engine is reachable"
-        )),
-        p => p,
+/// What has become of a container serve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Served {
+    /// Running; `id` names the container (none for an apptainer instance).
+    Running { id: Option<String> },
+    /// Its container is there but exited.
+    Exited { id: String },
+    /// No container of this launch is there.
+    Gone,
+    Unknown(String),
+}
+
+/// SERVE-3: what has become of the serve launched as `launch` under `name`,
+/// asked only of the store it was started in. Another store, or an engine
+/// that cannot answer, is unknown; a container of that name that another
+/// launch made is not this serve.
+pub(crate) fn served(store: &ContainerStore, name: &str, launch: &str) -> Served {
+    match container::current_store(store.engine) {
+        Err(why) => {
+            return Served::Unknown(format!(
+                "it was started in {store}, and this run cannot tell which {} store it reaches ({why})",
+                store.engine.name()
+            ))
+        }
+        Ok(current) if current != *store => {
+            return Served::Unknown(format!(
+                "it was started in {store}, and this run reaches {current}. Run mim as the user, and \
+                 with the engine settings, that started it"
+            ))
+        }
+        Ok(_) => {}
+    }
+    let unanswered = |why: String| {
+        Served::Unknown(format!("the container engine did not answer ({why}). Retry where the engine is reachable"))
+    };
+    if store.engine == ContainerEngine::Apptainer {
+        return match serve::apptainer_instance_running(name) {
+            Ok(true) => Served::Running { id: None },
+            Ok(false) => Served::Gone,
+            Err(why) => unanswered(why),
+        };
+    }
+    match container::inspect_container(store.engine, name) {
+        Err(why) => unanswered(why),
+        Ok(Some(c)) if c.launch == launch => {
+            if c.running { Served::Running { id: Some(c.id) } } else { Served::Exited { id: c.id } }
+        }
+        Ok(_) => Served::Gone,
     }
 }
 
-/// Whether environment `name` currently has a live server, regardless of
-/// backend. Prefers the stored launch handle (native pid or container name); a
-/// handle-less legacy record falls back to the container-name probe only for
-/// container backends -- native serves always record a handle, so a native env
-/// reaching that fallback simply is not serving.
-pub(crate) fn env_serve_probe(scope: Scope, name: &str, backend: Backend) -> container::Probe {
-    let Some(rt) = cfg::read_serve_runtime(scope, name) else { return container::Probe::Absent };
-    if let Some(handle) = &rt.handle {
-        return serve_handle_probe(handle);
+/// Whether a container serve is running, as a probe.
+pub(crate) fn container_serve_probe(store: &ContainerStore, name: &str, launch: &str) -> container::Probe {
+    match served(store, name, launch) {
+        Served::Running { .. } => container::Probe::Present,
+        Served::Exited { .. } | Served::Gone => container::Probe::Absent,
+        Served::Unknown(why) => container::Probe::Unknown(why),
     }
-    match backend.container_engine() {
-        Some(engine) => container_serve_probe(engine, &serve::serve_container_name(name)),
-        None => container::Probe::Absent,
+}
+
+/// Whether environment `name` has a live server, by its serve record. A
+/// record that cannot be read is unknown.
+pub(crate) fn env_serve_probe(scope: Scope, name: &str) -> container::Probe {
+    match cfg::read_serve_runtime(scope, name) {
+        Ok(None) => container::Probe::Absent,
+        Ok(Some(rt)) => serve_handle_probe(&rt.handle),
+        Err(e) => container::Probe::Unknown(e.to_string()),
     }
 }
 
 /// SERVE-3: make way for a new server of environment `name`. A server that is
 /// running is replaced with `force` and refused without it; one that may be
 /// running, because its engine does not answer, is refused either way.
-pub(crate) fn clear_for_start(
-    scope: Scope,
-    name: &str,
-    ec: &EnvironmentConfig,
-    force: bool,
-    verbose: bool,
-) -> Result<()> {
-    let Some(rt) = cfg::read_serve_runtime(scope, name) else { return Ok(()) };
-    match env_serve_probe(scope, name, ec.backend) {
+pub(crate) fn clear_for_start(scope: Scope, name: &str, force: bool, verbose: bool) -> Result<()> {
+    let Some(rt) = cfg::read_serve_runtime(scope, name)? else { return Ok(()) };
+    let probe = match &rt.handle {
+        ServeHandle::Container { name: cname, launch, store } => match served(store, cname, launch) {
+            // An exited container of this serve is its own leftover.
+            Served::Exited { .. } => return serve::stop_serve_container(store, cname, launch, verbose),
+            Served::Running { .. } => container::Probe::Present,
+            Served::Gone => container::Probe::Absent,
+            Served::Unknown(why) => container::Probe::Unknown(why),
+        },
+        handle => serve_handle_probe(handle),
+    };
+    match probe {
         container::Probe::Absent => Ok(()),
         container::Probe::Unknown(why) => {
             Err(ManagerError::EnvError(format!("cannot tell whether '{name}' is already serving: {why}.")))
@@ -179,23 +242,15 @@ pub(crate) fn clear_for_start(
             "'{name}' is already serving on {}:{}. Use --force to replace.",
             rt.host, rt.port
         ))),
-        container::Probe::Present => match &rt.handle {
-            Some(handle) => stop_by_handle(handle, verbose),
-            None => {
-                if let Backend::Container(engine) = ec.backend {
-                    serve::stop_serve_container(engine, verbose, &serve::serve_container_name(name))?;
-                }
-                Ok(())
-            }
-        },
+        container::Probe::Present => stop_by_handle(&rt.handle, verbose),
     }
 }
 
 /// Fail with `serving` when the env has a live server, and also when the
 /// engine cannot say: the callers are about to move or delete what a server
 /// would be running from.
-pub(crate) fn require_not_serving(scope: Scope, name: &str, backend: Backend, serving: String) -> Result<()> {
-    refuse_unless_absent(env_serve_probe(scope, name, backend), serving)
+pub(crate) fn require_not_serving(scope: Scope, name: &str, serving: String) -> Result<()> {
+    refuse_unless_absent(env_serve_probe(scope, name), serving)
 }
 
 pub(crate) fn refuse_unless_absent(probe: container::Probe, present: String) -> Result<()> {
@@ -209,71 +264,55 @@ pub(crate) fn refuse_unless_absent(probe: container::Probe, present: String) -> 
 }
 
 /// `mim stop`. The stored launch handle names the target (a native process
-/// group or a container) regardless of the env's current backend, so
-/// migration or a dual-backend serve never strands a server. `forget` drops
-/// the record and signals nothing.
-pub(crate) fn stop_serve(scope: Scope, env_name: &str, ec: &EnvironmentConfig, forget: bool, verbose: bool) -> Result<()> {
-    let record = cfg::read_serve_runtime(scope, env_name);
+/// group or a container in its store) regardless of the env's current
+/// backend, so migration or a dual-backend serve never strands a server.
+/// `forget` drops the record, readable or not, and signals nothing.
+pub(crate) fn stop_serve(scope: Scope, env_name: &str, forget: bool, verbose: bool) -> Result<()> {
     if forget {
-        if record.is_none() {
+        if !cfg::serve_record_exists(scope, env_name) {
             return Err(ManagerError::EnvError(format!("'{env_name}' has no serve record")));
         }
         cfg::remove_serve_runtime(scope, env_name);
         eprintln!("Removed the serve record of '{env_name}'; nothing was signalled.");
         return Ok(());
     }
-    if let Some(handle) = record.and_then(|rt| rt.handle) {
-        // SERVE-3: a stale record is dropped, and an engine that cannot answer
-        // is not a "gone", so that case falls through to the stop, which fails.
-        let stale = match &handle {
-            ServeHandle::Native { pid, pgid, start, boot } => {
-                match stop_native_serve(*pid, *pgid, *start, boot.as_deref())? {
-                    NativeStop::Stopped => None,
-                    NativeStop::Stale(why) => Some(why),
-                }
+    let Some(rt) = cfg::read_serve_runtime(scope, env_name)? else {
+        return Err(ManagerError::EnvError(format!(
+            "No serve running for environment '{env_name}'{}",
+            sudo_hint()
+        )));
+    };
+    // SERVE-3: a stale record is dropped; an unknown one is kept and refused.
+    let stale = match &rt.handle {
+        ServeHandle::Native { pid, pgid, start, boot } => {
+            match stop_native_serve(*pid, *pgid, *start, boot.as_deref())? {
+                NativeStop::Stopped => None,
+                NativeStop::Stale(why) => Some(why),
             }
-            ServeHandle::Container { engine, name }
-                if engine.is_oci()
-                    && container::probe(*engine, "container", name) == container::Probe::Absent =>
-            {
-                Some("its container is gone".to_string())
-            }
-            ServeHandle::Container { engine, name } => {
-                serve::stop_serve_container(*engine, verbose, name)?;
-                None
-            }
-        };
-        cfg::remove_serve_runtime(scope, env_name);
-        match stale {
-            Some(why) => eprintln!("'{env_name}' was not serving: {why}. Removed its stale serve record."),
-            None => eprintln!("Stopped serving environment: {env_name}"),
         }
-        return Ok(());
-    }
-    // No stored handle: fall back to the container-name probe, but only for
-    // container backends. A native env always records a handle when it
-    // serves, so one reaching here simply is not serving.
-    if let Some(engine) = ec.backend.container_engine() {
-        let container_name = serve::serve_container_name(env_name);
-        match container_serve_probe(engine, &container_name) {
-            container::Probe::Present => {
-                serve::stop_serve_container(engine, verbose, &container_name)?;
-                cfg::remove_serve_runtime(scope, env_name);
-                eprintln!("Stopped serving environment: {env_name}");
-                return Ok(());
-            }
-            container::Probe::Unknown(why) => {
+        ServeHandle::Container { name, launch, store } => match served(store, name, launch) {
+            Served::Unknown(why) => {
                 return Err(ManagerError::EnvError(format!(
-                    "cannot tell whether '{env_name}' is serving: {why}."
+                    "cannot tell whether '{env_name}' is serving: {why}. `mim stop --forget` drops its record."
                 )))
             }
-            container::Probe::Absent => {}
-        }
+            Served::Gone => Some("its container is gone".to_string()),
+            Served::Exited { .. } => {
+                serve::stop_serve_container(store, name, launch, verbose)?;
+                Some("its container had exited, and is removed".to_string())
+            }
+            Served::Running { .. } => {
+                serve::stop_serve_container(store, name, launch, verbose)?;
+                None
+            }
+        },
+    };
+    cfg::remove_serve_runtime(scope, env_name);
+    match stale {
+        Some(why) => eprintln!("'{env_name}' was not serving: {why}. Removed its stale serve record."),
+        None => eprintln!("Stopped serving environment: {env_name}"),
     }
-    Err(ManagerError::EnvError(format!(
-        "No serve running for environment '{env_name}'{}",
-        sudo_hint()
-    )))
+    Ok(())
 }
 
 /// Tear down a running serve by its stored launch handle (backend-independent).
@@ -282,9 +321,7 @@ pub(crate) fn stop_by_handle(handle: &ServeHandle, verbose: bool) -> Result<()> 
         ServeHandle::Native { pid, pgid, start, boot } => {
             stop_native_serve(*pid, *pgid, *start, boot.as_deref()).map(|_| ())
         }
-        ServeHandle::Container { engine, name } => {
-            serve::stop_serve_container(*engine, verbose, name)
-        }
+        ServeHandle::Container { name, launch, store } => serve::stop_serve_container(store, name, launch, verbose),
     }
 }
 
@@ -305,7 +342,7 @@ mod tests {
             host: "127.0.0.1".to_string(),
             port: 8080,
             token_required: false,
-            handle: None,
+            handle: docker_serve(false),
         };
         // `<config>/environments/../serve-runtime.json` is the scope's own dir.
         let outside = cfg::config_dir(Scope::Local).join("serve-runtime.json");
@@ -336,7 +373,12 @@ mod tests {
         assert!(err.to_string().contains("down"), "{err}");
     }
 
-    fn record_without_handle(scope: Scope, name: &str) {
+    fn record(scope: Scope, name: &str, handle: ServeHandle) {
+        let ec = EnvironmentConfig::new_backend(
+            name.to_string(), Backend::Container(ContainerEngine::Docker), "base:1".to_string(), None, None,
+            Vec::new(), Vec::new(),
+        );
+        cfg::write_env_config(scope, name, &ec).unwrap();
         let rt = ServeRuntime {
             mcp: Vec::new(),
             api: Vec::new(),
@@ -344,18 +386,19 @@ mod tests {
             host: "127.0.0.1".to_string(),
             port: 8080,
             token_required: false,
-            handle: None,
+            handle,
         };
         cfg::write_serve_runtime(scope, name, &rt).unwrap();
     }
 
-    fn podman_env(name: &str) -> EnvironmentConfig {
-        let ec = EnvironmentConfig::new_backend(
-            name.to_string(), Backend::Container(ContainerEngine::Podman), "base:1".to_string(), None, None,
-            Vec::new(), Vec::new(),
-        );
-        cfg::write_env_config(Scope::Local, name, &ec).unwrap();
-        ec
+    /// A docker serve recorded in the store this run reaches, or, with
+    /// `other`, in another uid's.
+    fn docker_serve(other: bool) -> ServeHandle {
+        let mut store = container::current_store(ContainerEngine::Docker).unwrap();
+        if other {
+            store.uid += 1;
+        }
+        ServeHandle::Container { name: "morloc-serve-u-e".to_string(), launch: "L".to_string(), store }
     }
 
     /// SERVE-7: a container server the engine cannot vouch for is listed as
@@ -364,44 +407,117 @@ mod tests {
     fn status_lists_a_server_its_engine_cannot_vouch_for() {
         let roots = tempfile::tempdir().unwrap();
         cfg::test_roots::set(roots.path());
-        podman_env("e");
-        record_without_handle(Scope::Local, "e");
-        let mut rt = cfg::read_serve_runtime(Scope::Local, "e").unwrap();
-        rt.handle = Some(ServeHandle::Container { engine: ContainerEngine::Podman, name: "morloc-serve-u-e".to_string() });
-        cfg::write_serve_runtime(Scope::Local, "e", &rt).unwrap();
+        record(Scope::Local, "e", docker_serve(false));
         let _engine = container::test_engine::use_program(container::test_engine::UNANSWERING);
         let listed = recorded_running_serves();
         assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].status, "unknown (podman)");
+        assert_eq!(listed[0].status, "unknown (docker)");
     }
 
-    /// SERVE-3: `stop` of a record that names no launch handle does not take an
-    /// engine that cannot answer for one with nothing running.
+    /// SERVE-3: a server started in another store is unknown to this run,
+    /// whatever this run's engine says: nothing is stopped, started over it
+    /// or forgotten, and the refusal names both stores.
     #[test]
-    fn stop_refuses_while_the_engine_cannot_say_whether_a_legacy_server_runs() {
+    fn a_server_in_another_store_is_unknown_and_its_record_kept() {
         let roots = tempfile::tempdir().unwrap();
         cfg::test_roots::set(roots.path());
-        let ec = podman_env("e");
-        record_without_handle(Scope::Local, "e");
-        let _engine = container::test_engine::use_program(container::test_engine::UNANSWERING);
-        let err = stop_serve(Scope::Local, "e", &ec, false, false).unwrap_err();
-        assert!(err.to_string().contains("cannot tell whether 'e' is serving"), "{err}");
-        assert!(cfg::read_serve_runtime(Scope::Local, "e").is_some(), "the record is kept");
-    }
-
-    /// SERVE-3: a server that may be running is never joined by a second,
-    /// whether or not its record names how it was launched.
-    #[test]
-    fn start_refuses_while_the_engine_cannot_say_whether_a_legacy_server_runs() {
-        let roots = tempfile::tempdir().unwrap();
-        cfg::test_roots::set(roots.path());
-        let ec = podman_env("e");
-        record_without_handle(Scope::Local, "e");
-        let _engine = container::test_engine::use_program(container::test_engine::UNANSWERING);
-        for force in [false, true] {
-            let err = clear_for_start(Scope::Local, "e", &ec, force, false).unwrap_err();
-            assert!(err.to_string().contains("cannot tell whether 'e' is already serving"), "{err}");
+        record(Scope::Local, "e", docker_serve(true));
+        for engine in ["/usr/bin/true", container::test_engine::UNANSWERING] {
+            let _engine = container::test_engine::use_program(engine);
+            let err = stop_serve(Scope::Local, "e", false, false).unwrap_err();
+            assert!(err.to_string().contains("this run reaches docker as uid"), "{err}");
+            for force in [false, true] {
+                let err = clear_for_start(Scope::Local, "e", force, false).unwrap_err();
+                assert!(err.to_string().contains("cannot tell whether 'e' is already serving"), "{err}");
+            }
+            assert!(matches!(env_serve_probe(Scope::Local, "e"), container::Probe::Unknown(_)));
+            assert_eq!(recorded_running_serves()[0].status, "unknown (docker)");
+            let err = crate::environment::remove_environment(Some(ContainerEngine::Docker), Scope::Local, "e")
+                .unwrap_err();
+            assert!(err.to_string().contains("this run reaches docker as uid"), "{err}");
+            assert!(cfg::read_serve_runtime(Scope::Local, "e").unwrap().is_some(), "the record is kept");
         }
     }
 
+    /// SERVE-3: a container under the serve's name that another launch made
+    /// is not the serve: the serve is gone, and the container is left alone.
+    #[test]
+    fn a_container_another_launch_made_is_not_the_serve() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        record(Scope::Local, "e", docker_serve(false));
+        let _engine = container::test_engine::use_program(container::test_engine::UNANSWERING);
+        let _answer = container::test_engine::answer_inspect(Ok("other-id\ttrue\tM"));
+        assert_eq!(env_serve_probe(Scope::Local, "e"), container::Probe::Absent);
+        assert!(clear_for_start(Scope::Local, "e", false, false).is_ok());
+        stop_serve(Scope::Local, "e", false, false).unwrap();
+        assert!(cfg::read_serve_runtime(Scope::Local, "e").unwrap().is_none());
+    }
+
+    /// SERVE-3: a serve whose container exited is not running; its own
+    /// container is removed, by id, before the next start.
+    #[test]
+    fn a_serve_whose_container_exited_is_not_running() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        record(Scope::Local, "e", docker_serve(false));
+        let _answer = container::test_engine::answer_inspect(Ok("id\tfalse\tL"));
+        assert_eq!(env_serve_probe(Scope::Local, "e"), container::Probe::Absent);
+        assert!(recorded_running_serves().is_empty());
+        {
+            let _engine = container::test_engine::use_program(container::test_engine::UNANSWERING);
+            let err = clear_for_start(Scope::Local, "e", false, false).unwrap_err();
+            assert!(err.to_string().contains("could not remove container morloc-serve-u-e (id)"), "{err}");
+        }
+        let _engine = container::test_engine::use_program("/usr/bin/true");
+        assert!(clear_for_start(Scope::Local, "e", false, false).is_ok());
+    }
+
+    /// SERVE-3: a record that names no store is refused by start and stop,
+    /// which name its container, listed unknown, and dropped by --forget.
+    #[test]
+    fn a_record_without_a_store_is_refused_until_forgotten() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        record(Scope::Local, "e", docker_serve(false));
+        let path = cfg::env_serve_runtime_path(Scope::Local, "e");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"host":"127.0.0.1","port":8080,"handle":{"backend":"container","engine":"podman","name":"morloc-serve-u-e"}}"#,
+        )
+        .unwrap();
+        let _engine = container::test_engine::use_program("/usr/bin/true");
+        let err = stop_serve(Scope::Local, "e", false, false).unwrap_err().to_string();
+        assert!(err.contains("is not one this mim can read"), "{err}");
+        assert!(err.contains("`podman stop morloc-serve-u-e`"), "{err}");
+        assert!(err.contains("`mim stop --forget --env e`"), "{err}");
+        for force in [false, true] {
+            let err = clear_for_start(Scope::Local, "e", force, false).unwrap_err();
+            assert!(err.to_string().contains("is not one this mim can read"), "{err}");
+        }
+        assert!(matches!(env_serve_probe(Scope::Local, "e"), container::Probe::Unknown(_)));
+        assert_eq!(recorded_running_serves()[0].status, "unknown (unreadable serve record)");
+        let err = crate::environment::remove_environment(Some(ContainerEngine::Docker), Scope::Local, "e").unwrap_err();
+        assert!(err.to_string().contains("is not one this mim can read"), "{err}");
+        assert!(path.is_file(), "the record is kept");
+        stop_serve(Scope::Local, "e", true, false).unwrap();
+        assert!(!path.is_file());
+    }
+
+
+    /// A command given no environment takes the one server this run sees,
+    /// running or exited, over servers it cannot see.
+    #[test]
+    fn the_sole_server_is_the_one_this_run_can_see() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        record(Scope::Local, "mine", docker_serve(false));
+        record(Scope::Local, "theirs", docker_serve(true));
+        let _answer = container::test_engine::answer_inspect(Ok("id\tfalse\tL"));
+        assert_eq!(sole_recorded_serve().unwrap(), (Scope::Local, "mine".to_string()));
+        let _gone = container::test_engine::answer_inspect(Err("Error: No such container: x"));
+        let err = sole_recorded_serve().unwrap_err().to_string();
+        assert!(err.contains("cannot tell whether these environments are serving. Name one with --env:\n  theirs"), "{err}");
+    }
 }

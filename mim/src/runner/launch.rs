@@ -68,6 +68,9 @@ pub(crate) enum Purpose<'a> {
 /// The parts of a serve launch no other purpose has.
 pub(crate) struct Serve<'a> {
     pub name: &'a str,
+    /// This launch's own mark, so that what it leaves behind is told from a
+    /// container someone else gave the same name.
+    pub launch: &'a str,
     pub ports: &'a [(u16, u16)],
     pub publish_host: Option<&'a str>,
     pub network: Option<&'a str>,
@@ -196,6 +199,12 @@ fn profile<'a>(target: &Target, purpose: Purpose<'a>) -> Result<Profile<'a>> {
             serve: None,
         },
         Purpose::Serve(serve) => {
+            if serve.flags.iter().any(|f| f.contains(crate::container::LAUNCH_LABEL)) {
+                return Err(crate::error::ManagerError::EnvError(format!(
+                    "the label {} is mim's own; a serve's engine flags cannot set it",
+                    crate::container::LAUNCH_LABEL
+                )));
+            }
             let mut env = paths::oci_base_env(mh);
             // SERVE-6: the in-environment build hook refuses to provision into
             // a served environment.
@@ -206,7 +215,11 @@ fn profile<'a>(target: &Target, purpose: Purpose<'a>) -> Result<Profile<'a>> {
                 env,
                 work_dir: None,
                 command: Some(serve.command.to_vec()),
-                flags: serve.flags.to_vec(),
+                flags: [
+                    vec!["--label".to_string(), format!("{}={}", crate::container::LAUNCH_LABEL, serve.launch)],
+                    serve.flags.to_vec(),
+                ]
+                .concat(),
                 interactive: false,
                 label_disable: false,
                 make_home: true,

@@ -166,7 +166,7 @@ pub(crate) fn build_requirement_derived_image(
         eprintln!("Environment image is up to date (requirements unchanged).");
         return Ok((image_tag, req.version));
     }
-    super::refuse_rebuild_while_serving(scope, name, Backend::Container(engine))?;
+    super::refuse_rebuild_while_serving(scope, name)?;
 
     // Pliable container: the pixi env and the morloc shims are NOT baked into the
     // image; they are materialized into host-mounted dirs (`<env_dir>/pixi` ->
@@ -578,7 +578,7 @@ pub(crate) fn build_dev_container_image(
     prime_requirements_store(lock, &env_dir, lang_spec.as_ref(), &dev_store_extras(conda_packages, &support))?;
 
     if !(up_to_date && container::image_exists_locally(engine, &image_tag)) {
-        super::refuse_rebuild_while_serving(scope, name, Backend::Container(engine))?;
+        super::refuse_rebuild_while_serving(scope, name)?;
         pixi::write_manifest(&pixi_host, &manifest)?;
         let pixi_bin = provision::provision_pixi(&provision::Trust::for_env(scope, name), scope)?;
         let ssl_cert = cert::host_bundle_if_present(scope, name);

@@ -481,13 +481,44 @@ pub fn env_serve_runtime_path(scope: Scope, name: &str) -> PathBuf {
 }
 
 /// Read the runtime serve-record, or `None` if absent/unreadable.
-pub fn read_serve_runtime(scope: Scope, name: &str) -> Option<ServeRuntime> {
+/// SERVE-3: a record that is not one this mim writes names no store, so it
+/// is refused, naming what it says it started.
+pub fn read_serve_runtime(scope: Scope, name: &str) -> Result<Option<ServeRuntime>> {
     let p = env_serve_runtime_path(scope, name);
-    if p.is_file() {
-        read_config(&p).ok()
-    } else {
-        None
-    }
+    let bytes = match fs::read(&p) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(ManagerError::EnvError(format!("cannot read {}: {e}", p.display()))),
+    };
+    serde_json::from_slice(&bytes).map(Some).map_err(|_| unreadable_serve_record(name, &p, &bytes))
+}
+
+fn unreadable_serve_record(env: &str, path: &Path, bytes: &[u8]) -> ManagerError {
+    let handle = serde_json::from_slice::<serde_json::Value>(bytes).ok().and_then(|v| v.get("handle").cloned());
+    let field = |k: &str| handle.as_ref().and_then(|h| h.get(k)).and_then(|v| v.as_str()).map(str::to_string);
+    let stop = match (field("engine"), field("name")) {
+        (Some(engine), Some(container)) if engine == "apptainer" => {
+            format!(" Its server is apptainer instance {container}; stop it with `apptainer instance stop {container}`.")
+        }
+        (Some(engine), Some(container)) => {
+            format!(" Its server is {engine} container {container}; stop it with `{engine} stop {container}`.")
+        }
+        _ => match handle.as_ref().and_then(|h| h.get("pgid")).and_then(|v| v.as_u64()) {
+            Some(pgid) => format!(" Its server is the process group {pgid}; check it before you stop it."),
+            None => String::new(),
+        },
+    };
+    ManagerError::EnvError(format!(
+        "the serve record of '{env}' ({}) is not one this mim can read; a record from before mim recorded \
+         a server's container store is not, so mim cannot tell whether its server is running.{stop} Then \
+         run `mim stop --forget --env {env}` to drop the record.",
+        path.display()
+    ))
+}
+
+/// Whether environment `name` has a serve record, readable or not.
+pub fn serve_record_exists(scope: Scope, name: &str) -> bool {
+    env_serve_runtime_path(scope, name).is_file()
 }
 
 /// Write the runtime serve-record (JSON).

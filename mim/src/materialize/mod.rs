@@ -184,7 +184,7 @@ pub(crate) fn clear_materialized_marker(scope: Scope, name: &str, ec: &Environme
 /// them persistent; a compiled pool built against the previous runtime is
 /// rebuilt by the next `morloc make`, as after any update.
 pub(crate) fn reset_for_reinit(lock: &envstore::EnvLock, scope: Scope, name: &str, ec: &EnvironmentConfig) -> Result<()> {
-    require_not_serving(scope, name, ec.backend, format!(
+    require_not_serving(scope, name, format!(
         "environment '{name}' is being served; stop it first with \
          'mim stop --env {name}', then rebuild it."
     ))?;
@@ -376,11 +376,10 @@ fn rematerialize_world(
 /// rebuild writes the runtime and the prefix the server is running from.
 /// Called where a backend has decided its requirements changed, so an
 /// unchanged rebuild goes ahead.
-pub(crate) fn refuse_rebuild_while_serving(scope: Scope, name: &str, backend: crate::types::Backend) -> Result<()> {
+pub(crate) fn refuse_rebuild_while_serving(scope: Scope, name: &str) -> Result<()> {
     crate::serve::state::require_not_serving(
         scope,
         name,
-        backend,
         format!(
             "Cannot rebuild environment '{name}' while it is being served: the \
              rebuild would overwrite the runtime it is running from. Run \
@@ -601,8 +600,7 @@ mod tests {
     fn a_rebuild_is_refused_while_the_environment_is_served() {
         let roots = tempfile::tempdir().unwrap();
         cfg::test_roots::set(roots.path());
-        let backend = crate::types::Backend::Container(ContainerEngine::Podman);
-        assert!(refuse_rebuild_while_serving(Scope::Local, "e", backend).is_ok());
+        assert!(refuse_rebuild_while_serving(Scope::Local, "e").is_ok());
         let rt = crate::types::ServeRuntime {
             mcp: Vec::new(),
             api: Vec::new(),
@@ -610,19 +608,20 @@ mod tests {
             host: "127.0.0.1".to_string(),
             port: 8080,
             token_required: false,
-            handle: Some(crate::types::ServeHandle::Container {
-                engine: ContainerEngine::Podman,
+            handle: crate::types::ServeHandle::Container {
                 name: "morloc-serve-u-e".to_string(),
-            }),
+                launch: "L".to_string(),
+                store: crate::container::current_store(ContainerEngine::Docker).unwrap(),
+            },
         };
         cfg::write_serve_runtime(Scope::Local, "e", &rt).unwrap();
         {
-            let _engine = crate::container::test_engine::use_program("/usr/bin/true");
-            let err = refuse_rebuild_while_serving(Scope::Local, "e", backend).unwrap_err();
+            let _answer = crate::container::test_engine::answer_inspect(Ok("id\ttrue\tL"));
+            let err = refuse_rebuild_while_serving(Scope::Local, "e").unwrap_err();
             assert!(err.to_string().contains("while it is being served"), "{err}");
         }
         let _engine = crate::container::test_engine::use_program(crate::container::test_engine::UNANSWERING);
-        let err = refuse_rebuild_while_serving(Scope::Local, "e", backend).unwrap_err();
+        let err = refuse_rebuild_while_serving(Scope::Local, "e").unwrap_err();
         assert!(err.to_string().contains("cannot tell"), "{err}");
     }
 

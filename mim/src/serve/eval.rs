@@ -197,7 +197,7 @@ mod tests {
             host: "127.0.0.1".to_string(),
             port: 9000,
             token_required: false,
-            handle: None,
+            handle: ServeHandle::Native { pid: 1, pgid: 1, start: None, boot: None },
         };
         let err = require_eval_served("e", None, Some(&rt(false))).unwrap_err().to_string();
         assert!(err.contains("without eval"), "{err}");
@@ -214,7 +214,7 @@ mod tests {
             host: "127.0.0.1".to_string(),
             port,
             token_required,
-            handle: None,
+            handle: ServeHandle::Native { pid: 1, pgid: 1, start: None, boot: None },
         }
     }
 }

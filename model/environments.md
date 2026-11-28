@@ -61,7 +61,7 @@ before the command. Rebuilt images and caches may remain.
 
 ### ENV-7 Removal removes everything mim made for the environment
 Intent: proposed
-Code: deviates F6
+Code: deviates F6, F151
 Tests: removal_stops_a_native_server, removal_deletes_read_only_directories_it_owns
 
 `rm` stops the environment's server, then removes its configuration, data,
