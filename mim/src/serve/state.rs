@@ -40,6 +40,37 @@ pub(crate) fn find_running_serve_container() -> Result<(String, ContainerEngine)
     }
 }
 
+/// Every server running on this host that mim knows of: the containers each
+/// installed engine reports, with what their serve records say they serve,
+/// and the serves found only through their records (native ones, and
+/// container ones started by someone else, such as root).
+pub(crate) fn running_servers(verbose: bool) -> Vec<serve::ServeContainerInfo> {
+    let mut all_containers: Vec<serve::ServeContainerInfo> = Vec::new();
+    for engine in ContainerEngine::ALL {
+        if container::engine_installed(engine) {
+            if let Ok(containers) = serve::query_serve_containers(engine, verbose) {
+                all_containers.extend(containers);
+            }
+        }
+    }
+    // The record is authoritative for mode, modules and URL, even under host
+    // networking, where the engine shows no port.
+    for c in all_containers.iter_mut() {
+        let rt = cfg::find_env_scope(&c.env).ok().and_then(|scope| cfg::read_serve_runtime(scope, &c.env));
+        if let Some(rt) = rt {
+            c.mode = rt.mode();
+            c.modules = rt.modules_summary();
+            c.url = if rt.token_required { format!("{} (token)", rt.url()) } else { rt.url() };
+        }
+    }
+    for found in recorded_running_serves() {
+        if !all_containers.iter().any(|c| c.name == found.name) {
+            all_containers.push(found);
+        }
+    }
+    all_containers
+}
+
 /// Serves currently running according to each environment's serve record: every
 /// live native one, and every live container one, including those a name-prefix
 /// query of the engine misses because someone else started them.

@@ -62,7 +62,7 @@ environment immutable (DEP-10).
 
 ### SERVE-7 Every backend that can serve can be listed, logged and stopped
 Intent: proposed
-Code: deviates F8
+Code: deviates F8, F140
 Tests: status_lists_a_server_its_engine_cannot_vouch_for
 
 `status`, `logs`, `stop` and `eval` act on a server of every backend that

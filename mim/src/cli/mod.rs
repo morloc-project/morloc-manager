@@ -3445,56 +3445,8 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             }
         },
         Cmd::Status => {
-            let mut all_containers: Vec<serve::ServeContainerInfo> = Vec::new();
-            for engine in [
-                ContainerEngine::Podman,
-                ContainerEngine::Docker,
-                ContainerEngine::Apptainer,
-            ] {
-                if container::engine_installed(engine) {
-                    if let Ok(containers) = serve::query_serve_containers(engine, verbose) {
-                        all_containers.extend(containers);
-                    }
-                }
-            }
-            // Enrich each running container with its runtime serve-record
-            // (mode / modules / url) -- authoritative even under host-networking
-            // where `docker ps` shows no port.
-            for c in all_containers.iter_mut() {
-                let rt = cfg::find_env_scope(&c.env)
-                    .ok()
-                    .and_then(|scope| cfg::read_serve_runtime(scope, &c.env));
-                if let Some(rt) = rt {
-                    c.mode = rt.mode();
-                    c.modules = rt.modules_summary();
-                    c.url = if rt.token_required { format!("{} (token)", rt.url()) } else { rt.url() };
-                }
-            }
-            // Serves found through their records: native ones (host processes),
-            // and container ones named after someone else -- a system
-            // environment served by root.
-            for found in recorded_running_serves() {
-                if !all_containers.iter().any(|c| c.name == found.name) {
-                    all_containers.push(found);
-                }
-            }
-            if json {
-                #[derive(serde::Serialize)]
-                struct StatusOutput { containers: Vec<serve::ServeContainerInfo> }
-                let output = StatusOutput { containers: all_containers };
-                println!("{}", serde_json::to_string_pretty(&output).unwrap());
-            } else if all_containers.is_empty() {
-                println!("No servers running.{}", sudo_hint());
-            } else {
-                println!("Running servers:");
-                println!("  {:<16} {:<12} {:<20} {:<32} STATUS", "ENV", "MODE", "MODULES", "URL");
-                for c in &all_containers {
-                    println!(
-                        "  {:<16} {:<12} {:<20} {:<32} {}",
-                        c.env, c.mode, c.modules, c.url, c.status
-                    );
-                }
-            }
+            let servers = serve::state::running_servers(verbose);
+            print!("{}", if json { render::status_json(&servers) } else { render::status_text(&servers, sudo_hint()) });
             Ok(())
         }
 

@@ -351,3 +351,10 @@ refuses the language: which languages install by script is known only from
 the runtime's lang-support table. With `--no-init` the refusal never runs.
 Read.
 
+### F140 `status` can show another environment's serve record
+SERVE-7. `serve::state::running_servers` matches a running container to
+its record by environment name through `cfg::find_env_scope`, which
+prefers the local scope: a system environment served by root and shadowed
+by a local environment of the same name shows the local one's mode,
+modules and URL. Read.
+

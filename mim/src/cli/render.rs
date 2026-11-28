@@ -176,6 +176,28 @@ pub(crate) fn ls_text(r: &environment::ListReport) -> String {
     out
 }
 
+/// `mim status --json`.
+pub(crate) fn status_json(servers: &[crate::serve::ServeContainerInfo]) -> String {
+    #[derive(serde::Serialize)]
+    struct StatusOutput<'a> {
+        containers: &'a [crate::serve::ServeContainerInfo],
+    }
+    format!("{}\n", serde_json::to_string_pretty(&StatusOutput { containers: servers }).unwrap())
+}
+
+/// `mim status`. `sudo_hint` says where a serve this user cannot see may be.
+pub(crate) fn status_text(servers: &[crate::serve::ServeContainerInfo], sudo_hint: &str) -> String {
+    if servers.is_empty() {
+        return format!("No servers running.{sudo_hint}\n");
+    }
+    let mut out = String::from("Running servers:\n");
+    out.push_str(&format!("  {:<16} {:<12} {:<20} {:<32} STATUS\n", "ENV", "MODE", "MODULES", "URL"));
+    for c in servers {
+        out.push_str(&format!("  {:<16} {:<12} {:<20} {:<32} {}\n", c.env, c.mode, c.modules, c.url, c.status));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,6 +237,29 @@ mod tests {
             out.push_str(&format!("== {title}: text\n{}== {title}: json\n{}\n", ls_text(r), ls_json(r)));
         }
         crate::testsupport::golden("output/ls.txt", &out);
+    }
+
+    fn server(env: &str, status: &str) -> crate::serve::ServeContainerInfo {
+        crate::serve::ServeContainerInfo {
+            name: format!("morloc-serve-u-{env}"),
+            env: env.to_string(),
+            ports: "8080".to_string(),
+            status: status.to_string(),
+            mode: "mcp+api".to_string(),
+            modules: "dna, rna".to_string(),
+            url: "http://127.0.0.1:8080 (token)".to_string(),
+        }
+    }
+
+    /// `mim status`, as text and as JSON, with servers and with none.
+    #[test]
+    fn status_output_is_unchanged() {
+        let servers = vec![server("e", "running (podman)"), server("n", "unknown (native, pid 7)")];
+        let mut out = String::new();
+        for (title, list) in [("servers", &servers[..]), ("none", &[][..])] {
+            out.push_str(&format!("== {title}: text\n{}== {title}: json\n{}\n", status_text(list, ". A serve started with sudo is visible only to sudo"), status_json(list)));
+        }
+        crate::testsupport::golden("output/status.txt", &out);
     }
 
     #[test]
