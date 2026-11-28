@@ -4,7 +4,6 @@ mod info;
 mod render;
 mod wizard;
 
-use std::collections::HashSet;
 use std::io::{self, IsTerminal, Write};
 use std::process::{ExitCode, Stdio};
 
@@ -15,7 +14,6 @@ use crate::arch;
 use crate::cert;
 use crate::config as cfg;
 use crate::container;
-use crate::creating;
 use crate::demos;
 use crate::doctor;
 use crate::dotfiles;
@@ -38,7 +36,7 @@ use crate::container::check_docker_socket;
 use crate::creating::{container_new_derived, container_new_dev, native_new};
 use crate::dotfiles::apply_dotfiles;
 use crate::environment::{
-    check_system_write_access, configured_container_engine, images_in_use, images_to_remove,
+    check_system_write_access, configured_container_engine,
     installed_program_names, require_env_writable, resolve_env_or_default,
 };
 use crate::envlock::adopted_env_lock;
@@ -1616,37 +1614,8 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             // Attempt each removal; collect failures, continue past errors
             let mut failures: Vec<String> = Vec::new();
             for name in &names {
-                // The closure yields the env's host-mounted home (if any) so the
-                // success message can say what `rm` deliberately did NOT delete.
-                let result: Result<(Option<String>, Scope)> = (|| {
-                    // ENV-2: a name with files but no record is a remnant of a
-                    // failed `new`; `rm` removes it.
-                    environment::validate_env_name(name)?;
-                    let remnant_scope = if system { vec![Scope::System] } else { vec![Scope::Local, Scope::System] }
-                        .into_iter()
-                        .find(|s| creating::remnant(*s, name) != creating::Remnant::None);
-                    let found = if system { Ok(Scope::System) } else { cfg::find_env_scope(name) };
-                    if let (Err(_), Some(scope)) = (&found, remnant_scope) {
-                        if scope == Scope::System && !system {
-                            check_system_write_access()?;
-                        }
-                        creating::remove_remnant(scope, name)?;
-                        return Ok((None, scope));
-                    }
-                    let scope = found?;
-                    if scope == Scope::System && !system {
-                        check_system_write_access()?;
-                    }
-                    let ec = cfg::read_env_config(scope, name)
-                        .map_err(|_| ManagerError::EnvironmentNotFound(name.to_string()))?;
-                    // remove_environment clears the default tag if it matched.
-                    // container_engine() is None for native envs, whose removal
-                    // is purely file cleanup (no container/image to tear down).
-                    environment::remove_environment(ec.backend.container_engine(), scope, name)?;
-                    Ok((ec.mount_home.clone(), scope))
-                })();
-                match result {
-                    Ok((mount_home, scope)) => {
+                match environment::remove_named(name, system) {
+                    Ok(environment::Removed { scope, kept_home: mount_home }) => {
                         if was_default.as_ref().is_some_and(|(n, s)| n == name && *s == scope) {
                             eprintln!("Removed environment: {name}. It was the default; \
                                        set a new one with: mim modify --env <name> --set-default");
@@ -1714,22 +1683,8 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
 
             eprintln!("Removing all {scope_label} morloc environments...");
 
-            // Collect env info before removal (configs are deleted during
-            // removal). The engine is None for native envs (file-only cleanup).
-            let mut env_list: Vec<(String, Option<ContainerEngine>, Option<String>)> = Vec::new();
-            let mut base_images: Vec<(ContainerEngine, String)> = Vec::new();
-
-            for name in cfg::list_env_names(scope) {
-                if let Ok(ec) = cfg::read_env_config(scope, &name) {
-                    if let (true, Some(engine)) = (images, ec.backend.container_engine()) {
-                        base_images.push((engine, ec.base_image.clone()));
-                        if let Some(ref orig) = ec.original_image {
-                            base_images.push((engine, orig.clone()));
-                        }
-                    }
-                    env_list.push((name, ec.backend.container_engine(), ec.mount_home.clone()));
-                }
-            }
+            let plan = environment::nuke_plan(scope, images);
+            let env_list = &plan.envs;
 
             if env_list.is_empty() {
                 eprintln!("No {scope_label} environments found.");
@@ -1737,7 +1692,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 let mut removed = 0usize;
                 let mut failures: Vec<String> = Vec::new();
 
-                for (name, engine, mount_home) in &env_list {
+                for (name, engine, mount_home) in env_list {
                     eprintln!("Removing environment: {name}...");
                     match environment::remove_environment(*engine, scope, name) {
                         Ok(()) => {
@@ -1770,11 +1725,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 }
             }
 
-            // Remove base images if --images
-            let still_used = images_in_use();
-            let removable = images_to_remove(&base_images, &still_used);
-            let kept: HashSet<&String> =
-                base_images.iter().map(|(_, i)| i).filter(|i| still_used.contains(*i)).collect();
+            let (removable, kept) = environment::base_images_after_nuke(&plan.base_images);
             for img in kept {
                 eprintln!("Keeping base image {img}: a remaining environment uses it.");
             }

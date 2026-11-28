@@ -816,6 +816,69 @@ pub(crate) fn configured_container_engine(cfg: Option<Config>) -> Option<Contain
     cfg.and_then(|c| c.backend.container_engine())
 }
 
+/// What `rm <name>` took away: where it was, and the host home it mounted,
+/// which `rm` never deletes.
+pub(crate) struct Removed {
+    pub scope: Scope,
+    pub kept_home: Option<String>,
+}
+
+/// `rm <name>`, in the system scope only with `system`, else in the scope
+/// `name` resolves to. ENV-2: a name with files but no record is a remnant
+/// of a failed `new`, and is removed as one.
+pub(crate) fn remove_named(name: &str, system: bool) -> Result<Removed> {
+    validate_env_name(name)?;
+    let scopes = if system { vec![Scope::System] } else { vec![Scope::Local, Scope::System] };
+    let remnant_scope = scopes.into_iter().find(|s| crate::creating::remnant(*s, name) != crate::creating::Remnant::None);
+    let found = if system { Ok(Scope::System) } else { cfg::find_env_scope(name) };
+    let writable = |scope: Scope| if scope == Scope::System && !system { check_system_write_access() } else { Ok(()) };
+    if let (Err(_), Some(scope)) = (&found, remnant_scope) {
+        writable(scope)?;
+        crate::creating::remove_remnant(scope, name)?;
+        return Ok(Removed { scope, kept_home: None });
+    }
+    let scope = found?;
+    writable(scope)?;
+    let ec = cfg::read_env_config(scope, name).map_err(|_| ManagerError::EnvironmentNotFound(name.to_string()))?;
+    // Clears the default tag if it matched.
+    remove_environment(ec.backend.container_engine(), scope, name)?;
+    Ok(Removed { scope, kept_home: ec.mount_home.clone() })
+}
+
+/// What `nuke` removes from one scope: each environment it can read, with
+/// its engine (none for native) and the host home it mounts, and with
+/// `images` the base images they were built from.
+pub(crate) struct NukePlan {
+    pub envs: Vec<(String, Option<ContainerEngine>, Option<String>)>,
+    pub base_images: Vec<(ContainerEngine, String)>,
+}
+
+/// Plan `nuke` of `scope`, read before anything is removed, since removal
+/// deletes the configurations.
+pub(crate) fn nuke_plan(scope: Scope, images: bool) -> NukePlan {
+    let mut plan = NukePlan { envs: Vec::new(), base_images: Vec::new() };
+    for name in cfg::list_env_names(scope) {
+        let Ok(ec) = cfg::read_env_config(scope, &name) else { continue };
+        let engine = ec.backend.container_engine();
+        if let (true, Some(engine)) = (images, engine) {
+            plan.base_images.push((engine, ec.base_image.clone()));
+            plan.base_images.extend(ec.original_image.clone().map(|orig| (engine, orig)));
+        }
+        plan.envs.push((name, engine, ec.mount_home.clone()));
+    }
+    plan
+}
+
+/// After `nuke`, the base images to remove and those kept because a
+/// remaining environment uses them.
+pub(crate) fn base_images_after_nuke(planned: &[(ContainerEngine, String)]) -> (Vec<(ContainerEngine, String)>, Vec<String>) {
+    let still_used = images_in_use();
+    let mut kept: Vec<String> = planned.iter().map(|(_, i)| i.clone()).filter(|i| still_used.contains(i)).collect();
+    kept.sort();
+    kept.dedup();
+    (images_to_remove(planned, &still_used), kept)
+}
+
 /// The base images `nuke --images` may remove: those of the removed
 /// environments, each in its own engine's store, that no remaining environment
 /// still references. Only the OCI engines keep a store of pulled images.
@@ -850,6 +913,69 @@ pub(crate) fn images_in_use() -> HashSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `rm` removes a named environment, keeping its mounted home, and a
+    /// remnant of a failed `new` as one; a name with neither is not found.
+    #[test]
+    fn rm_removes_an_environment_or_its_remnant() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        let mut ec = EnvironmentConfig::new_backend(
+            "e".to_string(), Backend::Native, String::new(), None, None, Vec::new(), Vec::new(),
+        );
+        let home = roots.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        ec.mount_home = Some(home.display().to_string());
+        cfg::write_env_config(Scope::Local, "e", &ec).unwrap();
+        let removed = remove_named("e", false).unwrap();
+        assert_eq!((removed.scope, removed.kept_home), (Scope::Local, Some(home.display().to_string())));
+        assert!(home.is_dir(), "the mounted home is kept");
+        assert!(cfg::find_env_scope("e").is_err());
+        fs::create_dir_all(cfg::env_data_dir(Scope::Local, "r")).unwrap();
+        let removed = remove_named("r", false).unwrap();
+        assert_eq!((removed.scope, removed.kept_home), (Scope::Local, None));
+        assert!(!cfg::env_data_dir(Scope::Local, "r").exists());
+        assert!(matches!(remove_named("gone", false), Err(ManagerError::EnvironmentNotFound(_))));
+        assert!(remove_named("../x", false).is_err());
+    }
+
+    /// `nuke --images` plans each environment's base images, and keeps one a
+    /// remaining environment still uses.
+    #[test]
+    fn nuke_keeps_a_base_image_another_environment_uses() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        for (name, image) in [("a", "img:a"), ("b", "img:shared"), ("c", "img:shared")] {
+            let mut ec = EnvironmentConfig::new_backend(
+                name.to_string(), Backend::Container(ContainerEngine::Docker), image.to_string(), None, None,
+                Vec::new(), Vec::new(),
+            );
+            if name == "a" {
+                ec.original_image = Some("img:orig".to_string());
+            }
+            cfg::write_env_config(Scope::Local, name, &ec).unwrap();
+        }
+        let plan = nuke_plan(Scope::Local, true);
+        assert_eq!(plan.envs.len(), 3);
+        assert_eq!(nuke_plan(Scope::Local, false).base_images, []);
+        cfg::write_env_config(
+            Scope::System,
+            "keeps",
+            &EnvironmentConfig::new_backend(
+                "keeps".to_string(), Backend::Container(ContainerEngine::Docker), "img:shared".to_string(), None,
+                None, Vec::new(), Vec::new(),
+            ),
+        )
+        .unwrap();
+        for (name, _, _) in &plan.envs {
+            fs::remove_dir_all(cfg::env_config_dir(Scope::Local, name)).unwrap();
+        }
+        let (remove, kept) = base_images_after_nuke(&plan.base_images);
+        assert!(remove.contains(&(ContainerEngine::Docker, "img:a".to_string())));
+        assert!(remove.contains(&(ContainerEngine::Docker, "img:orig".to_string())));
+        assert!(!remove.iter().any(|(_, i)| i == "img:shared"));
+        assert_eq!(kept, ["img:shared"]);
+    }
 
     /// PROV-11: an environment marked for rebuild is refused, naming the fix.
     #[test]
