@@ -1,0 +1,61 @@
+==== -h
+Evaluate a morloc expression against a running server
+
+Usage: mim eval [OPTIONS] <EXPR>
+
+Arguments:
+  <EXPR>  Expression to evaluate
+
+Options:
+      --env <ENV>
+          Environment whose serve to evaluate against (default: the default
+          environment)
+  -v, --verbose
+          Print container commands to stderr before executing
+      --json
+          Output machine-readable JSON instead of human-readable text
+  -p, --port <PORT>
+          Port of the serve (default: the port the running serve reported)
+      --auth-token <AUTH_TOKEN>
+          Bearer token, when the serve requires one (default: $MORLOC_MCP_TOKEN)
+  -h, --help
+          Print help
+
+Examples:
+  mim eval 'add 1 2'
+  mim eval --env myenv 'map (add 1) [1,2,3]'
+  mim eval -p 9090 'greet "world"'
+
+==== --help
+Evaluate a morloc expression against a running server
+
+Usage: mim eval [OPTIONS] <EXPR>
+
+Arguments:
+  <EXPR>
+          Expression to evaluate
+
+Options:
+      --env <ENV>
+          Environment whose serve to evaluate against (default: the default
+          environment)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+  -p, --port <PORT>
+          Port of the serve (default: the port the running serve reported)
+
+      --auth-token <AUTH_TOKEN>
+          Bearer token, when the serve requires one (default: $MORLOC_MCP_TOKEN)
+
+  -h, --help
+          Print help
+
+Examples:
+  mim eval 'add 1 2'
+  mim eval --env myenv 'map (add 1) [1,2,3]'
+  mim eval -p 9090 'greet "world"'

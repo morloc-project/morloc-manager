@@ -1,0 +1,42 @@
+==== -h
+Stop a running server
+
+Usage: mim stop [OPTIONS]
+
+Options:
+      --env <ENV>  Environment to stop (default: the default environment)
+  -v, --verbose    Print container commands to stderr before executing
+      --forget     Drop the serve record without signalling anything
+      --json       Output machine-readable JSON instead of human-readable text
+  -h, --help       Print help
+
+Examples:
+  mim stop              # stop the default environment
+  mim stop --env myenv
+  mim stop --forget     # drop a record mim cannot verify
+
+==== --help
+Stop a running server
+
+Usage: mim stop [OPTIONS]
+
+Options:
+      --env <ENV>
+          Environment to stop (default: the default environment)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --forget
+          Drop the serve record without signalling anything
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+  -h, --help
+          Print help
+
+Examples:
+  mim stop              # stop the default environment
+  mim stop --env myenv
+  mim stop --forget     # drop a record mim cannot verify

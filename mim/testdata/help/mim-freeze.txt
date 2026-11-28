@@ -1,0 +1,86 @@
+==== -h
+Freeze the environment into a self-contained deployment image
+
+Usage: mim freeze [OPTIONS]
+
+Options:
+      --env <ENV>    Environment to freeze (default: the default environment)
+  -v, --verbose      Print container commands to stderr before executing
+      --json         Output machine-readable JSON instead of human-readable text
+  -t, --tag <TAG>    Image tag to build (default: morloc-<env>:<morloc version>)
+      --save <SAVE>  Also write the image to a tarball, for a machine with no
+                     registry between it and this one. Load it there with
+                     `docker load -i <path>` (or `podman load`)
+      --slim         Build a slim image: the programs and what runs them,
+                     without the compiler, the build toolchain, or pixi. It
+                     cannot eval or build. Default tag: morloc-<env>:<morloc
+                     version>-slim
+      --force        Freeze even when an installed program carries tool-state
+                     directories (a cargo target/, a .git/, ...) or is unusually
+                     large. The fix those refusals ask for is the project's
+                     .morlocignore
+  -h, --help         Print help
+
+Examples:
+  mim freeze
+  mim freeze --tag dna-service:v1
+  mim freeze --tag dna-service:v1 --save ./dna-service-v1.tar
+
+The image serves the exposed set and runs the same programs from a command
+line. It is left in the engine's image store; move it with a registry push,
+with --save, or by rebuilding it.
+
+Before building, the installed programs are audited: a tool-state directory
+(a cargo target/, .git/, ...) refuses the freeze, and an unusually large
+program or an environment with no programs asks for confirmation. --force
+answers all three.
+
+==== --help
+Freeze the environment into a self-contained deployment image
+
+Usage: mim freeze [OPTIONS]
+
+Options:
+      --env <ENV>
+          Environment to freeze (default: the default environment)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+  -t, --tag <TAG>
+          Image tag to build (default: morloc-<env>:<morloc version>)
+
+      --save <SAVE>
+          Also write the image to a tarball, for a machine with no registry
+          between it and this one. Load it there with `docker load -i <path>`
+          (or `podman load`)
+
+      --slim
+          Build a slim image: the programs and what runs them, without the
+          compiler, the build toolchain, or pixi. It cannot eval or build.
+          Default tag: morloc-<env>:<morloc version>-slim
+
+      --force
+          Freeze even when an installed program carries tool-state directories
+          (a cargo target/, a .git/, ...) or is unusually large. The fix those
+          refusals ask for is the project's .morlocignore
+
+  -h, --help
+          Print help
+
+Examples:
+  mim freeze
+  mim freeze --tag dna-service:v1
+  mim freeze --tag dna-service:v1 --save ./dna-service-v1.tar
+
+The image serves the exposed set and runs the same programs from a command
+line. It is left in the engine's image store; move it with a registry push,
+with --save, or by rebuilding it.
+
+Before building, the installed programs are audited: a tool-state directory
+(a cargo target/, .git/, ...) refuses the freeze, and an unusually large
+program or an environment with no programs asks for confirmation. --force
+answers all three.

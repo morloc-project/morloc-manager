@@ -112,10 +112,40 @@ pub struct BuildConfig {
 /// detects `apptainer` (preferred) then `singularity`; result is cached for
 /// the lifetime of the process.
 pub fn engine_executable(engine: ContainerEngine) -> &'static str {
+    #[cfg(test)]
+    return test_engine::executable(engine);
+    #[cfg(not(test))]
+    engine_program(engine)
+}
+
+fn engine_program(engine: ContainerEngine) -> &'static str {
     match engine {
         ContainerEngine::Docker => "docker",
         ContainerEngine::Podman => "podman",
         ContainerEngine::Apptainer => apptainer_executable(),
+    }
+}
+
+/// Whether `engine`'s program is installed. Apptainer also counts the
+/// `singularity` binary, which `engine_executable` picks when it is the one
+/// present.
+pub fn engine_installed(engine: ContainerEngine) -> bool {
+    has_on_path(engine_executable(engine))
+}
+
+/// Tests never reach the host's container engine: every engine program
+/// resolves to a path that does not exist, so a spawn fails as an engine that
+/// is not installed.
+#[cfg(test)]
+pub mod test_engine {
+    use super::ContainerEngine;
+
+    pub fn executable(engine: ContainerEngine) -> &'static str {
+        match engine {
+            ContainerEngine::Docker => "/nonexistent/mim-test-engine/docker",
+            ContainerEngine::Podman => "/nonexistent/mim-test-engine/podman",
+            ContainerEngine::Apptainer => "/nonexistent/mim-test-engine/apptainer",
+        }
     }
 }
 
@@ -1095,35 +1125,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn each_engine_runs_its_own_program() {
+        assert_eq!(engine_program(ContainerEngine::Docker), "docker");
+        assert_eq!(engine_program(ContainerEngine::Podman), "podman");
+        let exe = engine_program(ContainerEngine::Apptainer);
+        assert!(exe == "apptainer" || exe == "singularity", "{exe}");
+    }
+
+    #[test]
+    fn tests_never_reach_the_hosts_engine() {
+        for engine in [ContainerEngine::Docker, ContainerEngine::Podman, ContainerEngine::Apptainer] {
+            assert!(!engine_installed(engine), "{engine:?}");
+            assert_eq!(probe(engine, "container", "morloc-serve-x"), Probe::Absent, "{engine:?}");
+        }
+    }
+
     /// RUN-1: every container mim runs takes its identity flags from
     /// `run_argv`; nothing builds a run argv around it.
     #[test]
     fn every_container_run_goes_through_run_argv() {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut offenders = Vec::new();
-        let mut files = Vec::new();
-        let mut dirs = vec![src];
-        while let Some(dir) = dirs.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    dirs.push(path);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    files.push(path);
-                }
-            }
-        }
-        for path in files {
-            let text = std::fs::read_to_string(&path).unwrap();
-            let body = match text.find("\nmod tests {") {
-                Some(i) => &text[..i],
-                None => &text[..],
-            };
-            let name = path.file_name().unwrap().to_string_lossy().to_string();
-            for (n, line) in body.lines().enumerate() {
+        for (path, lines) in crate::testsupport::production_sources() {
+            let name = crate::testsupport::src_relative(&path);
+            for (n, line) in lines {
                 let builds = line.contains("engine_specific_run_flags_io(") || line.contains("build_run_args(");
                 if builds && name != "container.rs" {
-                    offenders.push(format!("{name}:{}: {}", n + 1, line.trim()));
+                    offenders.push(format!("{name}:{n}: {}", line.trim()));
                 }
             }
         }

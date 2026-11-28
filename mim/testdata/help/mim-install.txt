@@ -1,0 +1,81 @@
+==== -h
+Build and install a module into an environment
+
+Usage: mim install [OPTIONS] <SRC>
+
+Arguments:
+  <SRC>  Morloc source file (.loc) or package directory to build and install. A
+         directory is treated as a package (main.loc + package.yaml). The
+         installed program is named after its module (the `module <name>`
+         declaration), not the source file, so it is exposed/served by that
+         module name
+
+Options:
+      --env <ENV>
+          Environment to install into (default: the default environment)
+  -v, --verbose
+          Print container commands to stderr before executing
+      --json
+          Output machine-readable JSON instead of human-readable text
+  -x, --engine-arg <ENGINE_ARG>
+          One-shot engine flag, appended to env.flags.yaml `run.<engine>` for
+          this invocation only (repeatable; not persisted)
+      --flagfile <FILE>
+          Use this flag file instead of the environment's env.flags.yaml for
+          this invocation only (the persisted file is not changed). Same schema;
+          -x flags are appended after it
+  -h, --help
+          Print help
+
+Examples:
+  mim install main.loc              # installs under the module name
+  mim install --env dev ./mypkg     # installs a package directory into 'dev'
+
+Before the build, mim reads the program's declared dependencies and solves
+them into the environment. The build is then
+  mim run -- morloc make --install <file>
+  (or: mim run -- morloc install --build <dir> for a directory)
+
+==== --help
+Build and install a module into an environment
+
+Usage: mim install [OPTIONS] <SRC>
+
+Arguments:
+  <SRC>
+          Morloc source file (.loc) or package directory to build and install. A
+          directory is treated as a package (main.loc + package.yaml). The
+          installed program is named after its module (the `module <name>`
+          declaration), not the source file, so it is exposed/served by that
+          module name
+
+Options:
+      --env <ENV>
+          Environment to install into (default: the default environment)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+  -x, --engine-arg <ENGINE_ARG>
+          One-shot engine flag, appended to env.flags.yaml `run.<engine>` for
+          this invocation only (repeatable; not persisted)
+
+      --flagfile <FILE>
+          Use this flag file instead of the environment's env.flags.yaml for
+          this invocation only (the persisted file is not changed). Same schema;
+          -x flags are appended after it
+
+  -h, --help
+          Print help
+
+Examples:
+  mim install main.loc              # installs under the module name
+  mim install --env dev ./mypkg     # installs a package directory into 'dev'
+
+Before the build, mim reads the program's declared dependencies and solves
+them into the environment. The build is then
+  mim run -- morloc make --install <file>
+  (or: mim run -- morloc install --build <dir> for a directory)

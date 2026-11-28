@@ -23,6 +23,10 @@ mod selinux;
 mod serve;
 mod shellinit;
 mod types;
+#[cfg(test)]
+mod testsupport;
+#[cfg(test)]
+mod cli_golden_tests;
 
 // The dependency-resolution kernel (envspec/pixi/constraint/langsupport) lives in
 // the shared `morloc-deps` crate; re-export it so existing `crate::<mod>` paths
@@ -102,7 +106,7 @@ fn build_help_template() -> String {
     )
 }
 
-#[derive(Parser)]
+#[derive(Debug, Parser)]
 #[command(name = "mim")]
 #[command(about = "environment manager for Morloc")]
 #[command(long_about = "Manage Morloc environments (native or containerized), their dependencies, servers, and deployment images")]
@@ -127,7 +131,7 @@ struct Cli {
     command: Option<Cmd>,
 }
 
-#[derive(Subcommand)]
+#[derive(Debug, Subcommand)]
 enum Cmd {
     // -- Development --
     /// Build a new morloc environment
@@ -928,7 +932,7 @@ Examples:
     Spec,
 }
 
-#[derive(Subcommand)]
+#[derive(Debug, Subcommand)]
 enum EnvAction {
     /// Print the install prefix where this environment expects native
     /// dependencies. `mim` does no building; this only reports the location the
@@ -945,7 +949,7 @@ enum EnvAction {
     },
 }
 
-#[derive(Subcommand)]
+#[derive(Debug, Subcommand)]
 enum ViewAction {
     /// Add a module to one or more views
     Add {
@@ -989,7 +993,7 @@ enum ViewAction {
     },
 }
 
-#[derive(Clone, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, PartialEq, Eq, ValueEnum)]
 enum EngineArg {
     Docker,
     Podman,
@@ -1005,7 +1009,7 @@ enum EngineArg {
 /// `update-ca-certificates`), so the generated Dockerfile is identical; they
 /// differ in size, preinstalled packages, and which apt mirror they use --
 /// which matters behind a firewall that allows one mirror host but not another.
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
 enum BaseImage {
     /// ubuntu:24.04 -- more preinstalled, broad mirror/CA compatibility (default).
     #[default]
@@ -1436,14 +1440,6 @@ fn which(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Whether `engine`'s runtime binary is installed. Apptainer also accepts the
-/// legacy `singularity` binary.
-fn engine_installed(engine: ContainerEngine) -> bool {
-    match engine {
-        ContainerEngine::Apptainer => which("apptainer") || which("singularity"),
-        other => which(other.name()),
-    }
-}
 
 /// The error for `--system-packages-file` on a backend that has no image to bake
 /// OS packages into (i.e. native). Mirrors `dotfiles_not_supported`.
@@ -1970,7 +1966,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 // the box).
                 let candidates: Vec<ContainerEngine> = ContainerEngine::ALL
                     .into_iter()
-                    .filter(|e| engine_installed(*e))
+                    .filter(|e| container::engine_installed(*e))
                     .collect();
                 match candidates.as_slice() {
                     [] => return Err(ManagerError::EngineNotFound),
@@ -3751,11 +3747,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             if matches!(engine, ContainerEngine::Apptainer) {
                 return serve::apptainer_logs(&container_name, follow);
             }
-            let exe = match engine {
-                ContainerEngine::Podman => "podman",
-                ContainerEngine::Docker => "docker",
-                ContainerEngine::Apptainer => unreachable!(),
-            };
+            let exe = container::engine_executable(engine);
             let mut cmd_args = vec!["logs"];
             if follow {
                 cmd_args.push("-f");
@@ -4012,22 +4004,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 ContainerEngine::Docker,
                 ContainerEngine::Apptainer,
             ] {
-                let exe = match engine {
-                    ContainerEngine::Podman => "podman",
-                    ContainerEngine::Docker => "docker",
-                    // Either apptainer or singularity counts; both serve
-                    // instances live under the same Apptainer engine.
-                    ContainerEngine::Apptainer => {
-                        if which("apptainer") {
-                            "apptainer"
-                        } else if which("singularity") {
-                            "singularity"
-                        } else {
-                            ""
-                        }
-                    }
-                };
-                if !exe.is_empty() && which(exe) {
+                if container::engine_installed(engine) {
                     if let Ok(containers) = serve::query_serve_containers(engine, verbose) {
                         all_containers.extend(containers);
                     }
@@ -4128,20 +4105,7 @@ fn find_running_serve_container() -> Result<(String, ContainerEngine)> {
         ContainerEngine::Docker,
         ContainerEngine::Apptainer,
     ] {
-        let exe = match engine {
-            ContainerEngine::Podman => "podman",
-            ContainerEngine::Docker => "docker",
-            ContainerEngine::Apptainer => {
-                if which("apptainer") {
-                    "apptainer"
-                } else if which("singularity") {
-                    "singularity"
-                } else {
-                    ""
-                }
-            }
-        };
-        if !exe.is_empty() && which(exe) {
+        if container::engine_installed(engine) {
             for name in serve::find_running_serve_containers(engine) {
                 found.push((name, engine));
             }
@@ -5838,7 +5802,7 @@ fn backend_options(container_only: bool) -> Vec<BackendOption> {
         // A dev env is docker/podman only; apptainer is listed but greyed for dev.
         let disabled = if container_only && !eng.is_oci() {
             Some("not available for a dev environment (docker/podman only)".to_string())
-        } else if engine_installed(eng) {
+        } else if container::engine_installed(eng) {
             None
         } else {
             Some("not installed".to_string())
@@ -10751,7 +10715,7 @@ fn normalize_trailing(p: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::container::{build_build_args, build_run_args, engine_executable, engine_specific_run_flags, BuildConfig};
+    use crate::container::{build_build_args, build_run_args, engine_specific_run_flags, BuildConfig};
     use clap::Parser;
 
     #[test]
@@ -12645,16 +12609,6 @@ run:
     // ---- Container CLI argument tests ----
 
     #[test]
-    fn engine_executable_docker() {
-        assert_eq!(engine_executable(ContainerEngine::Docker), "docker");
-    }
-
-    #[test]
-    fn engine_executable_podman() {
-        assert_eq!(engine_executable(ContainerEngine::Podman), "podman");
-    }
-
-    #[test]
     fn build_run_args_minimal() {
         let cfg = RunConfig::new("myimage:latest");
         let args = build_run_args(
@@ -12829,14 +12783,6 @@ run:
     }
 
     // ---- Apptainer engine tests ----
-
-    #[test]
-    fn engine_executable_apptainer_returns_one_of_two() {
-        // Runtime-detected; the result depends on what's on $PATH at test time.
-        // Just assert the cached value is a known name.
-        let exe = engine_executable(ContainerEngine::Apptainer);
-        assert!(exe == "apptainer" || exe == "singularity");
-    }
 
     #[test]
     fn container_engine_deserializes_apptainer() {
@@ -14774,16 +14720,11 @@ run:
         let mut help = Vec::new();
         after_help_examples(&Cli::command(), &mut help);
         found.extend(help.into_iter().map(|h| ("help".to_string(), h)));
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        for entry in fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-                continue;
-            }
+        for path in crate::testsupport::rust_sources() {
             let text = fs::read_to_string(&path).unwrap();
             for (i, piece) in text.split('`').enumerate() {
                 if i % 2 == 1 && piece.starts_with("mim ") && !piece.contains('\n') {
-                    found.push((path.file_name().unwrap().to_string_lossy().to_string(), piece.to_string()));
+                    found.push((crate::testsupport::src_relative(&path), piece.to_string()));
                 }
             }
         }

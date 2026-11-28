@@ -1,0 +1,44 @@
+==== -h
+Enable (or update) the eval capability with a sandbox allow-list
+
+Usage: mim view eval [OPTIONS]
+
+Options:
+      --allow <ALLOW>  Modules eval may import (comma-separated). Independent of
+                       the views: eval composes generic code a fixed set of
+                       tools cannot express, and may need a module that is not
+                       itself callable. Omit for an empty allow-list; use --off
+                       to disable eval
+  -v, --verbose        Print container commands to stderr before executing
+      --json           Output machine-readable JSON instead of human-readable
+                       text
+      --off            Disable the eval capability
+      --env <ENV>      Environment (default: the default environment)
+  -h, --help           Print help
+
+==== --help
+Enable (or update) the eval capability with a sandbox allow-list
+
+Usage: mim view eval [OPTIONS]
+
+Options:
+      --allow <ALLOW>
+          Modules eval may import (comma-separated). Independent of the views:
+          eval composes generic code a fixed set of tools cannot express, and
+          may need a module that is not itself callable. Omit for an empty
+          allow-list; use --off to disable eval
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+      --off
+          Disable the eval capability
+
+      --env <ENV>
+          Environment (default: the default environment)
+
+  -h, --help
+          Print help

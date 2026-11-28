@@ -1,0 +1,79 @@
+==== -h
+mim - environment manager for Morloc
+
+Usage: mim [OPTIONS] [COMMAND]
+
+Development
+  new        Build a new morloc environment
+  run        Run a command in an environment
+  shell      Open an interactive shell in an environment
+  demos      Fetch curated example programs for a morloc version
+  ls         List morloc environments
+  info       Show configuration and installed environments
+  doctor     Check environment health and diagnose issues
+  update     Rebuild an environment (optionally move its morloc version)
+  modify     Change an environment's settings (packages, home, default)
+  rm         Remove a morloc environment
+  nuke       Remove all morloc environments
+
+Serving
+  install    Build and install a module into an environment
+  view       Choose which installed modules are served (MCP/API/eval)
+  start      Serve an environment over the network
+  eval       Evaluate a morloc expression against a running server
+  status     List running servers
+  stop       Stop a running server
+  logs       Stream logs from a running server
+
+Deployment
+  freeze     Freeze an environment into a deployment image
+
+Options
+  -v, --verbose  Print container commands to stderr before executing
+      --json     Output machine-readable JSON instead of human-readable text
+      --version  Print version and exit
+  -h, --help     Print help (see more with '--help')
+
+==== --help
+mim - Manage Morloc environments (native or containerized), their dependencies,
+servers, and deployment images
+
+Usage: mim [OPTIONS] [COMMAND]
+
+Development
+  new        Build a new morloc environment
+  run        Run a command in an environment
+  shell      Open an interactive shell in an environment
+  demos      Fetch curated example programs for a morloc version
+  ls         List morloc environments
+  info       Show configuration and installed environments
+  doctor     Check environment health and diagnose issues
+  update     Rebuild an environment (optionally move its morloc version)
+  modify     Change an environment's settings (packages, home, default)
+  rm         Remove a morloc environment
+  nuke       Remove all morloc environments
+
+Serving
+  install    Build and install a module into an environment
+  view       Choose which installed modules are served (MCP/API/eval)
+  start      Serve an environment over the network
+  eval       Evaluate a morloc expression against a running server
+  status     List running servers
+  stop       Stop a running server
+  logs       Stream logs from a running server
+
+Deployment
+  freeze     Freeze an environment into a deployment image
+
+Options
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+      --version
+          Print version and exit
+
+  -h, --help
+          Print help (see a summary with '-h')

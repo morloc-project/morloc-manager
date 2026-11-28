@@ -1,0 +1,24 @@
+==== -h
+Print the merged pixi manifest for the current declared world
+
+Usage: mim spec [OPTIONS]
+
+Options:
+  -v, --verbose  Print container commands to stderr before executing
+      --json     Output machine-readable JSON instead of human-readable text
+  -h, --help     Print help
+
+==== --help
+Print the merged pixi manifest for the current declared world
+
+Usage: mim spec [OPTIONS]
+
+Options:
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+  -h, --help
+          Print help

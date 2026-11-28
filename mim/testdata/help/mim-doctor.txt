@@ -1,0 +1,60 @@
+==== -h
+Check environment health and diagnose issues
+
+Usage: mim doctor [OPTIONS]
+
+Options:
+      --env <ENV>  Environment to check (default: the default environment)
+  -v, --verbose    Print container commands to stderr before executing
+      --json       Output machine-readable JSON instead of human-readable text
+      --system     Look up --env in the system scope
+      --deep       Run checks inside the container (slower, more thorough)
+      --strict     Treat warnings as errors (non-zero exit on warnings)
+      --slurm      Additionally check SLURM-bridge prerequisites (sbatch on
+                   PATH, build.yaml has slurm-support, env image resolvable, mim
+                   binary path mirrorable, runtime dir writable). Run this
+                   before relying on `--slurm-bridge` on a new cluster
+  -h, --help       Print help
+
+Examples:
+  mim doctor
+  mim doctor --env myenv
+  mim doctor --deep
+
+==== --help
+Check environment health and diagnose issues
+
+Usage: mim doctor [OPTIONS]
+
+Options:
+      --env <ENV>
+          Environment to check (default: the default environment)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+      --system
+          Look up --env in the system scope
+
+      --deep
+          Run checks inside the container (slower, more thorough)
+
+      --strict
+          Treat warnings as errors (non-zero exit on warnings)
+
+      --slurm
+          Additionally check SLURM-bridge prerequisites (sbatch on PATH,
+          build.yaml has slurm-support, env image resolvable, mim binary path
+          mirrorable, runtime dir writable). Run this before relying on
+          `--slurm-bridge` on a new cluster
+
+  -h, --help
+          Print help
+
+Examples:
+  mim doctor
+  mim doctor --env myenv
+  mim doctor --deep

@@ -1,0 +1,26 @@
+# Unit tests and the spec check on every push to dev or main and on pull
+# requests. Needs no container engine: the tests never reach one.
+
+name: Check
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Unit tests
+        run: cargo test --workspace
+      - name: Spec check
+        run: bash model/check.sh

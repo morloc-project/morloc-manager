@@ -1,0 +1,40 @@
+==== -h
+List morloc environments
+
+Usage: mim ls [OPTIONS]
+
+Options:
+      --system   Show only system environments
+  -v, --verbose  Print container commands to stderr before executing
+      --json     Output machine-readable JSON instead of human-readable text
+      --local    Show only local environments
+  -h, --help     Print help
+
+Examples:
+  mim ls
+  mim ls --system
+
+==== --help
+List morloc environments
+
+Usage: mim ls [OPTIONS]
+
+Options:
+      --system
+          Show only system environments
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+      --local
+          Show only local environments
+
+  -h, --help
+          Print help
+
+Examples:
+  mim ls
+  mim ls --system

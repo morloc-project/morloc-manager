@@ -1,0 +1,69 @@
+==== -h
+Remove build caches and temporary files from an environment
+
+Usage: mim clean [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]  Environment name (default: the default environment)
+
+Options:
+      --system       Look up the system-scope environment (when name is shadowed
+                     locally)
+  -v, --verbose      Print container commands to stderr before executing
+  -c, --crates       Also remove the compiled crate cache; the next Rust build
+                     recompiles it
+      --json         Output machine-readable JSON instead of human-readable text
+  -u, --uninstalled  Also drop the requirements of programs built but never
+                     installed, and re-solve the environment to its installed
+                     programs
+      --dry-run      Print what would be removed, and remove nothing
+  -h, --help         Print help
+
+Examples:
+  mim clean                  # pool build outputs and stale temporary files
+  mim clean myenv --crates   # also the compiled crate cache
+  mim clean --uninstalled    # also forget programs built but never installed
+  mim clean --dry-run
+
+Inside an environment, cleans that environment.
+
+==== --help
+Remove build caches and temporary files from an environment
+
+Usage: mim clean [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]
+          Environment name (default: the default environment)
+
+Options:
+      --system
+          Look up the system-scope environment (when name is shadowed locally)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+  -c, --crates
+          Also remove the compiled crate cache; the next Rust build recompiles
+          it
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+  -u, --uninstalled
+          Also drop the requirements of programs built but never installed, and
+          re-solve the environment to its installed programs
+
+      --dry-run
+          Print what would be removed, and remove nothing
+
+  -h, --help
+          Print help
+
+Examples:
+  mim clean                  # pool build outputs and stale temporary files
+  mim clean myenv --crates   # also the compiled crate cache
+  mim clean --uninstalled    # also forget programs built but never installed
+  mim clean --dry-run
+
+Inside an environment, cleans that environment.

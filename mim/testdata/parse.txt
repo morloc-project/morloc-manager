@@ -1,0 +1,1511 @@
+$ mim
+error: DisplayHelpOnMissingArgumentOrSubcommand
+
+$ mim --version
+Cli {
+    verbose: false,
+    json: false,
+    version: true,
+    command: None,
+}
+
+$ mim -v --json ls
+Cli {
+    verbose: true,
+    json: true,
+    version: false,
+    command: Some(
+        Ls {
+            system: false,
+            local: false,
+        },
+    ),
+}
+
+$ mim new
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        New {
+            name: None,
+            lang: [],
+            morloc_version: None,
+            engine: None,
+            dev: None,
+            local_runtime: None,
+            system_packages_file: None,
+            conda_packages_file: None,
+            modules_file: [],
+            no_default_modules: false,
+            dotfiles: None,
+            mount_home: None,
+            shm_size: None,
+            cert_bundle: None,
+            base: None,
+            arch: None,
+            system: false,
+            set_default: false,
+            no_init: false,
+            wizard: false,
+            flagfile: None,
+            engine_arg: [],
+            non_interactive: false,
+        },
+    ),
+}
+
+$ mim new ml
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        New {
+            name: Some(
+                "ml",
+            ),
+            lang: [],
+            morloc_version: None,
+            engine: None,
+            dev: None,
+            local_runtime: None,
+            system_packages_file: None,
+            conda_packages_file: None,
+            modules_file: [],
+            no_default_modules: false,
+            dotfiles: None,
+            mount_home: None,
+            shm_size: None,
+            cert_bundle: None,
+            base: None,
+            arch: None,
+            system: false,
+            set_default: false,
+            no_init: false,
+            wizard: false,
+            flagfile: None,
+            engine_arg: [],
+            non_interactive: false,
+        },
+    ),
+}
+
+$ mim new ml --lang py --lang r=4.4 --morloc-version 0.77.0 --engine podman --system --set-default
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        New {
+            name: Some(
+                "ml",
+            ),
+            lang: [
+                "py",
+                "r=4.4",
+            ],
+            morloc_version: Some(
+                "0.77.0",
+            ),
+            engine: Some(
+                Podman,
+            ),
+            dev: None,
+            local_runtime: None,
+            system_packages_file: None,
+            conda_packages_file: None,
+            modules_file: [],
+            no_default_modules: false,
+            dotfiles: None,
+            mount_home: None,
+            shm_size: None,
+            cert_bundle: None,
+            base: None,
+            arch: None,
+            system: true,
+            set_default: true,
+            no_init: false,
+            wizard: false,
+            flagfile: None,
+            engine_arg: [],
+            non_interactive: false,
+        },
+    ),
+}
+
+$ mim new --engine none --conda-packages-file c.txt --modules-file a.txt --modules-file b.txt --no-default-modules
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        New {
+            name: None,
+            lang: [],
+            morloc_version: None,
+            engine: Some(
+                None,
+            ),
+            dev: None,
+            local_runtime: None,
+            system_packages_file: None,
+            conda_packages_file: Some(
+                "c.txt",
+            ),
+            modules_file: [
+                "a.txt",
+                "b.txt",
+            ],
+            no_default_modules: true,
+            dotfiles: None,
+            mount_home: None,
+            shm_size: None,
+            cert_bundle: None,
+            base: None,
+            arch: None,
+            system: false,
+            set_default: false,
+            no_init: false,
+            wizard: false,
+            flagfile: None,
+            engine_arg: [],
+            non_interactive: false,
+        },
+    ),
+}
+
+$ mim new --engine apptainer
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        New {
+            name: None,
+            lang: [],
+            morloc_version: None,
+            engine: Some(
+                Apptainer,
+            ),
+            dev: None,
+            local_runtime: None,
+            system_packages_file: None,
+            conda_packages_file: None,
+            modules_file: [],
+            no_default_modules: false,
+            dotfiles: None,
+            mount_home: None,
+            shm_size: None,
+            cert_bundle: None,
+            base: None,
+            arch: None,
+            system: false,
+            set_default: false,
+            no_init: false,
+            wizard: false,
+            flagfile: None,
+            engine_arg: [],
+            non_interactive: false,
+        },
+    ),
+}
+
+$ mim new --engine singularity
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        New {
+            name: None,
+            lang: [],
+            morloc_version: None,
+            engine: Some(
+                Singularity,
+            ),
+            dev: None,
+            local_runtime: None,
+            system_packages_file: None,
+            conda_packages_file: None,
+            modules_file: [],
+            no_default_modules: false,
+            dotfiles: None,
+            mount_home: None,
+            shm_size: None,
+            cert_bundle: None,
+            base: None,
+            arch: None,
+            system: false,
+            set_default: false,
+            no_init: false,
+            wizard: false,
+            flagfile: None,
+            engine_arg: [],
+            non_interactive: false,
+        },
+    ),
+}
+
+$ mim new --engine docker --base light --arch arm64 --shm-size 2g --cert-bundle ca.pem
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        New {
+            name: None,
+            lang: [],
+            morloc_version: None,
+            engine: Some(
+                Docker,
+            ),
+            dev: None,
+            local_runtime: None,
+            system_packages_file: None,
+            conda_packages_file: None,
+            modules_file: [],
+            no_default_modules: false,
+            dotfiles: None,
+            mount_home: None,
+            shm_size: Some(
+                "2g",
+            ),
+            cert_bundle: Some(
+                "ca.pem",
+            ),
+            base: Some(
+                Light,
+            ),
+            arch: Some(
+                Arm64,
+            ),
+            system: false,
+            set_default: false,
+            no_init: false,
+            wizard: false,
+            flagfile: None,
+            engine_arg: [],
+            non_interactive: false,
+        },
+    ),
+}
+
+$ mim new --dotfiles d --mount-home h
+error: ArgumentConflict
+
+$ mim new --mount-home ~/proj --no-init --flagfile f.yaml -x --gpus=all -x --cap-add=SYS_PTRACE
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        New {
+            name: None,
+            lang: [],
+            morloc_version: None,
+            engine: None,
+            dev: None,
+            local_runtime: None,
+            system_packages_file: None,
+            conda_packages_file: None,
+            modules_file: [],
+            no_default_modules: false,
+            dotfiles: None,
+            mount_home: Some(
+                "~/proj",
+            ),
+            shm_size: None,
+            cert_bundle: None,
+            base: None,
+            arch: None,
+            system: false,
+            set_default: false,
+            no_init: true,
+            wizard: false,
+            flagfile: Some(
+                "f.yaml",
+            ),
+            engine_arg: [
+                "--gpus=all",
+                "--cap-add=SYS_PTRACE",
+            ],
+            non_interactive: false,
+        },
+    ),
+}
+
+$ mim new --dev ~/src/morloc
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        New {
+            name: None,
+            lang: [],
+            morloc_version: None,
+            engine: None,
+            dev: Some(
+                "~/src/morloc",
+            ),
+            local_runtime: None,
+            system_packages_file: None,
+            conda_packages_file: None,
+            modules_file: [],
+            no_default_modules: false,
+            dotfiles: None,
+            mount_home: None,
+            shm_size: None,
+            cert_bundle: None,
+            base: None,
+            arch: None,
+            system: false,
+            set_default: false,
+            no_init: false,
+            wizard: false,
+            flagfile: None,
+            engine_arg: [],
+            non_interactive: false,
+        },
+    ),
+}
+
+$ mim new --local-runtime /opt/rt
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        New {
+            name: None,
+            lang: [],
+            morloc_version: None,
+            engine: None,
+            dev: None,
+            local_runtime: Some(
+                "/opt/rt",
+            ),
+            system_packages_file: None,
+            conda_packages_file: None,
+            modules_file: [],
+            no_default_modules: false,
+            dotfiles: None,
+            mount_home: None,
+            shm_size: None,
+            cert_bundle: None,
+            base: None,
+            arch: None,
+            system: false,
+            set_default: false,
+            no_init: false,
+            wizard: false,
+            flagfile: None,
+            engine_arg: [],
+            non_interactive: false,
+        },
+    ),
+}
+
+$ mim new --local-runtime /opt/rt --morloc-version 0.77.0
+error: ArgumentConflict
+
+$ mim new --local-runtime /opt/rt --dev x
+error: ArgumentConflict
+
+$ mim new --wizard
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        New {
+            name: None,
+            lang: [],
+            morloc_version: None,
+            engine: None,
+            dev: None,
+            local_runtime: None,
+            system_packages_file: None,
+            conda_packages_file: None,
+            modules_file: [],
+            no_default_modules: false,
+            dotfiles: None,
+            mount_home: None,
+            shm_size: None,
+            cert_bundle: None,
+            base: None,
+            arch: None,
+            system: false,
+            set_default: false,
+            no_init: false,
+            wizard: true,
+            flagfile: None,
+            engine_arg: [],
+            non_interactive: false,
+        },
+    ),
+}
+
+$ mim new --wizard --non-interactive
+error: ArgumentConflict
+
+$ mim new --engine bogus
+error: InvalidValue
+
+$ mim run -- morloc make -o foo foo.loc
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Run {
+            command: [
+                "morloc",
+                "make",
+                "-o",
+                "foo",
+                "foo.loc",
+            ],
+            env: None,
+            env_vars: [],
+            env_file: None,
+            engine_arg: [],
+            flagfile: None,
+            slurm_bridge: false,
+        },
+    ),
+}
+
+$ mim run --env ml --env-var A=1 --env-var B=2 --env-file e.env -x --gpus=all --flagfile f.yaml --slurm-bridge -- ls -l
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Run {
+            command: [
+                "ls",
+                "-l",
+            ],
+            env: Some(
+                "ml",
+            ),
+            env_vars: [
+                "A=1",
+                "B=2",
+            ],
+            env_file: Some(
+                "e.env",
+            ),
+            engine_arg: [
+                "--gpus=all",
+            ],
+            flagfile: Some(
+                "f.yaml",
+            ),
+            slurm_bridge: true,
+        },
+    ),
+}
+
+$ mim run ls -l
+error: UnknownArgument
+
+$ mim shell
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Shell {
+            env: None,
+            env_vars: [],
+            env_file: None,
+            engine_arg: [],
+            flagfile: None,
+        },
+    ),
+}
+
+$ mim shell --env ml --env-var A=1 -x --privileged
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Shell {
+            env: Some(
+                "ml",
+            ),
+            env_vars: [
+                "A=1",
+            ],
+            env_file: None,
+            engine_arg: [
+                "--privileged",
+            ],
+            flagfile: None,
+        },
+    ),
+}
+
+$ mim rm a b --system
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Rm {
+            names: [
+                "a",
+                "b",
+            ],
+            system: true,
+        },
+    ),
+}
+
+$ mim nuke --system --images --yes
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Nuke {
+            system: true,
+            images: true,
+            yes: true,
+        },
+    ),
+}
+
+$ mim ls --system
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Ls {
+            system: true,
+            local: false,
+        },
+    ),
+}
+
+$ mim ls --local
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Ls {
+            system: false,
+            local: true,
+        },
+    ),
+}
+
+$ mim info ml --system --packages
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Info {
+            name: Some(
+                "ml",
+            ),
+            system: true,
+            packages: true,
+        },
+    ),
+}
+
+$ mim doctor --env ml --system --deep --strict --slurm
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Doctor {
+            env: Some(
+                "ml",
+            ),
+            system: true,
+            deep: true,
+            strict: true,
+            slurm: true,
+        },
+    ),
+}
+
+$ mim doctor --system
+error: MissingRequiredArgument
+
+$ mim update --env ml --morloc-version 0.77.0 --reinit --ignore-module-compat -x --network=host
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Update {
+            env: Some(
+                "ml",
+            ),
+            morloc_version: Some(
+                "0.77.0",
+            ),
+            latest: false,
+            reinit: true,
+            ignore_module_compat: true,
+            engine_arg: [
+                "--network=host",
+            ],
+        },
+    ),
+}
+
+$ mim update --latest
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Update {
+            env: None,
+            morloc_version: None,
+            latest: true,
+            reinit: false,
+            ignore_module_compat: false,
+            engine_arg: [],
+        },
+    ),
+}
+
+$ mim update --latest --morloc-version 0.77.0
+error: ArgumentConflict
+
+$ mim modify --env ml --env-name ml2 --lang py --system-packages-file s.txt --conda-packages-file c.txt
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Modify {
+            env: Some(
+                "ml",
+            ),
+            env_name: Some(
+                "ml2",
+            ),
+            lang: [
+                "py",
+            ],
+            no_lang: false,
+            system_packages_file: Some(
+                "s.txt",
+            ),
+            no_system_packages_file: false,
+            conda_packages_file: Some(
+                "c.txt",
+            ),
+            no_conda_packages_file: false,
+            modules_file: [],
+            no_modules_file: [],
+            dotfiles: None,
+            no_dotfiles: false,
+            mount_home: None,
+            no_mount_home: false,
+            shm_size: None,
+            no_shm_size: false,
+            flagfile: None,
+            no_flagfile: false,
+            cert_bundle: None,
+            no_cert_bundle: false,
+            base: None,
+            set_default: false,
+            unset_default: false,
+            system: false,
+        },
+    ),
+}
+
+$ mim modify --no-lang --no-system-packages-file --no-conda-packages-file --no-modules-file a --no-dotfiles
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Modify {
+            env: None,
+            env_name: None,
+            lang: [],
+            no_lang: true,
+            system_packages_file: None,
+            no_system_packages_file: true,
+            conda_packages_file: None,
+            no_conda_packages_file: true,
+            modules_file: [],
+            no_modules_file: [
+                "a",
+            ],
+            dotfiles: None,
+            no_dotfiles: true,
+            mount_home: None,
+            no_mount_home: false,
+            shm_size: None,
+            no_shm_size: false,
+            flagfile: None,
+            no_flagfile: false,
+            cert_bundle: None,
+            no_cert_bundle: false,
+            base: None,
+            set_default: false,
+            unset_default: false,
+            system: false,
+        },
+    ),
+}
+
+$ mim modify --no-mount-home --no-shm-size --no-flagfile --no-cert-bundle --base heavy
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Modify {
+            env: None,
+            env_name: None,
+            lang: [],
+            no_lang: false,
+            system_packages_file: None,
+            no_system_packages_file: false,
+            conda_packages_file: None,
+            no_conda_packages_file: false,
+            modules_file: [],
+            no_modules_file: [],
+            dotfiles: None,
+            no_dotfiles: false,
+            mount_home: None,
+            no_mount_home: true,
+            shm_size: None,
+            no_shm_size: true,
+            flagfile: None,
+            no_flagfile: true,
+            cert_bundle: None,
+            no_cert_bundle: true,
+            base: Some(
+                Heavy,
+            ),
+            set_default: false,
+            unset_default: false,
+            system: false,
+        },
+    ),
+}
+
+$ mim modify --modules-file a.txt --dotfiles d --shm-size 1g --flagfile f.yaml --cert-bundle ca.pem
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Modify {
+            env: None,
+            env_name: None,
+            lang: [],
+            no_lang: false,
+            system_packages_file: None,
+            no_system_packages_file: false,
+            conda_packages_file: None,
+            no_conda_packages_file: false,
+            modules_file: [
+                "a.txt",
+            ],
+            no_modules_file: [],
+            dotfiles: Some(
+                "d",
+            ),
+            no_dotfiles: false,
+            mount_home: None,
+            no_mount_home: false,
+            shm_size: Some(
+                "1g",
+            ),
+            no_shm_size: false,
+            flagfile: Some(
+                "f.yaml",
+            ),
+            no_flagfile: false,
+            cert_bundle: Some(
+                "ca.pem",
+            ),
+            no_cert_bundle: false,
+            base: None,
+            set_default: false,
+            unset_default: false,
+            system: false,
+        },
+    ),
+}
+
+$ mim modify --mount-home ~/x
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Modify {
+            env: None,
+            env_name: None,
+            lang: [],
+            no_lang: false,
+            system_packages_file: None,
+            no_system_packages_file: false,
+            conda_packages_file: None,
+            no_conda_packages_file: false,
+            modules_file: [],
+            no_modules_file: [],
+            dotfiles: None,
+            no_dotfiles: false,
+            mount_home: Some(
+                "~/x",
+            ),
+            no_mount_home: false,
+            shm_size: None,
+            no_shm_size: false,
+            flagfile: None,
+            no_flagfile: false,
+            cert_bundle: None,
+            no_cert_bundle: false,
+            base: None,
+            set_default: false,
+            unset_default: false,
+            system: false,
+        },
+    ),
+}
+
+$ mim modify --set-default --system
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Modify {
+            env: None,
+            env_name: None,
+            lang: [],
+            no_lang: false,
+            system_packages_file: None,
+            no_system_packages_file: false,
+            conda_packages_file: None,
+            no_conda_packages_file: false,
+            modules_file: [],
+            no_modules_file: [],
+            dotfiles: None,
+            no_dotfiles: false,
+            mount_home: None,
+            no_mount_home: false,
+            shm_size: None,
+            no_shm_size: false,
+            flagfile: None,
+            no_flagfile: false,
+            cert_bundle: None,
+            no_cert_bundle: false,
+            base: None,
+            set_default: true,
+            unset_default: false,
+            system: true,
+        },
+    ),
+}
+
+$ mim modify --unset-default
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Modify {
+            env: None,
+            env_name: None,
+            lang: [],
+            no_lang: false,
+            system_packages_file: None,
+            no_system_packages_file: false,
+            conda_packages_file: None,
+            no_conda_packages_file: false,
+            modules_file: [],
+            no_modules_file: [],
+            dotfiles: None,
+            no_dotfiles: false,
+            mount_home: None,
+            no_mount_home: false,
+            shm_size: None,
+            no_shm_size: false,
+            flagfile: None,
+            no_flagfile: false,
+            cert_bundle: None,
+            no_cert_bundle: false,
+            base: None,
+            set_default: false,
+            unset_default: true,
+            system: false,
+        },
+    ),
+}
+
+$ mim modify --set-default --unset-default
+error: ArgumentConflict
+
+$ mim modify --lang py --no-lang
+error: ArgumentConflict
+
+$ mim modify --dotfiles d --mount-home h
+error: ArgumentConflict
+
+$ mim start
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Start {
+            env: None,
+            mcp: None,
+            auth_token: None,
+            expose: false,
+            allow_plaintext: false,
+            allow_no_auth: false,
+            unsafe_serve: false,
+            eval_allow_no_auth: false,
+            port: None,
+            env_vars: [],
+            env_file: None,
+            engine_arg: [],
+            flagfile: None,
+            force: false,
+            advertise_host: None,
+        },
+    ),
+}
+
+$ mim start --env ml --mcp prog --auth-token t --expose --allow-plaintext --allow-no-auth --unsafe --eval-allow-no-auth
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Start {
+            env: Some(
+                "ml",
+            ),
+            mcp: Some(
+                "prog",
+            ),
+            auth_token: Some(
+                "t",
+            ),
+            expose: true,
+            allow_plaintext: true,
+            allow_no_auth: true,
+            unsafe_serve: true,
+            eval_allow_no_auth: true,
+            port: None,
+            env_vars: [],
+            env_file: None,
+            engine_arg: [],
+            flagfile: None,
+            force: false,
+            advertise_host: None,
+        },
+    ),
+}
+
+$ mim start -p 8080 --env-var A=1 --env-file e.env -x --gpus=all --flagfile f.yaml --force --advertise-host h.example
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Start {
+            env: None,
+            mcp: None,
+            auth_token: None,
+            expose: false,
+            allow_plaintext: false,
+            allow_no_auth: false,
+            unsafe_serve: false,
+            eval_allow_no_auth: false,
+            port: Some(
+                (
+                    8080,
+                    8080,
+                ),
+            ),
+            env_vars: [
+                "A=1",
+            ],
+            env_file: Some(
+                "e.env",
+            ),
+            engine_arg: [
+                "--gpus=all",
+            ],
+            flagfile: Some(
+                "f.yaml",
+            ),
+            force: true,
+            advertise_host: Some(
+                "h.example",
+            ),
+        },
+    ),
+}
+
+$ mim start -p 8080:9090
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Start {
+            env: None,
+            mcp: None,
+            auth_token: None,
+            expose: false,
+            allow_plaintext: false,
+            allow_no_auth: false,
+            unsafe_serve: false,
+            eval_allow_no_auth: false,
+            port: Some(
+                (
+                    8080,
+                    9090,
+                ),
+            ),
+            env_vars: [],
+            env_file: None,
+            engine_arg: [],
+            flagfile: None,
+            force: false,
+            advertise_host: None,
+        },
+    ),
+}
+
+$ mim start -p 0
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Start {
+            env: None,
+            mcp: None,
+            auth_token: None,
+            expose: false,
+            allow_plaintext: false,
+            allow_no_auth: false,
+            unsafe_serve: false,
+            eval_allow_no_auth: false,
+            port: Some(
+                (
+                    0,
+                    0,
+                ),
+            ),
+            env_vars: [],
+            env_file: None,
+            engine_arg: [],
+            flagfile: None,
+            force: false,
+            advertise_host: None,
+        },
+    ),
+}
+
+$ mim start -p 8080 -p 9090
+error: ArgumentConflict
+
+$ mim stop --env ml --forget
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Stop {
+            env: Some(
+                "ml",
+            ),
+            forget: true,
+        },
+    ),
+}
+
+$ mim logs --env ml -f
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Logs {
+            env: Some(
+                "ml",
+            ),
+            follow: true,
+        },
+    ),
+}
+
+$ mim freeze --env ml -t img:1 --save out.tar --slim --force
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Freeze {
+            env: Some(
+                "ml",
+            ),
+            tag: Some(
+                "img:1",
+            ),
+            save: Some(
+                "out.tar",
+            ),
+            slim: true,
+            force: true,
+        },
+    ),
+}
+
+$ mim eval '1 + 2' --env ml -p 8080 --auth-token t
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Eval {
+            expr: "1 + 2",
+            env: Some(
+                "ml",
+            ),
+            port: Some(
+                8080,
+            ),
+            auth_token: Some(
+                "t",
+            ),
+        },
+    ),
+}
+
+$ mim eval -1
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Eval {
+            expr: "-1",
+            env: None,
+            port: None,
+            auth_token: None,
+        },
+    ),
+}
+
+$ mim install ./foo.loc --env ml -x --network=host --flagfile f.yaml
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Install {
+            src: "./foo.loc",
+            env: Some(
+                "ml",
+            ),
+            engine_arg: [
+                "--network=host",
+            ],
+            flagfile: Some(
+                "f.yaml",
+            ),
+        },
+    ),
+}
+
+$ mim demos --list --tag t --morloc-version 0.77.0 --force
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Demos {
+            list: true,
+            tag: Some(
+                "t",
+            ),
+            morloc_version: Some(
+                "0.77.0",
+            ),
+            force: true,
+        },
+    ),
+}
+
+$ mim view
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        View {
+            action: None,
+            env: None,
+        },
+    ),
+}
+
+$ mim view --env ml
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        View {
+            action: None,
+            env: Some(
+                "ml",
+            ),
+        },
+    ),
+}
+
+$ mim view add mod --as mcp,api --env ml
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        View {
+            action: Some(
+                Add {
+                    module: "mod",
+                    protocols: [
+                        Mcp,
+                        Api,
+                    ],
+                    env: Some(
+                        "ml",
+                    ),
+                },
+            ),
+            env: None,
+        },
+    ),
+}
+
+$ mim view add mod
+error: MissingRequiredArgument
+
+$ mim view rm mod --env ml
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        View {
+            action: Some(
+                Rm {
+                    module: "mod",
+                    env: Some(
+                        "ml",
+                    ),
+                },
+            ),
+            env: None,
+        },
+    ),
+}
+
+$ mim view list --env ml
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        View {
+            action: Some(
+                List {
+                    env: Some(
+                        "ml",
+                    ),
+                },
+            ),
+            env: None,
+        },
+    ),
+}
+
+$ mim view eval --allow a,b --env ml
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        View {
+            action: Some(
+                Eval {
+                    allow: [
+                        "a",
+                        "b",
+                    ],
+                    off: false,
+                    env: Some(
+                        "ml",
+                    ),
+                },
+            ),
+            env: None,
+        },
+    ),
+}
+
+$ mim view eval --off
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        View {
+            action: Some(
+                Eval {
+                    allow: [],
+                    off: true,
+                    env: None,
+                },
+            ),
+            env: None,
+        },
+    ),
+}
+
+$ mim view eval --off --allow a
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        View {
+            action: Some(
+                Eval {
+                    allow: [
+                        "a",
+                    ],
+                    off: true,
+                    env: None,
+                },
+            ),
+            env: None,
+        },
+    ),
+}
+
+$ mim env prefix --env ml --lang r
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Env {
+            action: Prefix {
+                env: Some(
+                    "ml",
+                ),
+                lang: Some(
+                    "r",
+                ),
+            },
+        },
+    ),
+}
+
+$ mim clean ml --system -c -u --dry-run
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Clean {
+            name: Some(
+                "ml",
+            ),
+            system: true,
+            crates: true,
+            uninstalled: true,
+            dry_run: true,
+        },
+    ),
+}
+
+$ mim status
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Status,
+    ),
+}
+
+$ mim sync --name k --spec /p/envspec.json --root /p --installed
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Sync {
+            name: "k",
+            spec: "/p/envspec.json",
+            root: Some(
+                "/p",
+            ),
+            installed: true,
+        },
+    ),
+}
+
+$ mim sync --name k --spec /p/envspec.json
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Sync {
+            name: "k",
+            spec: "/p/envspec.json",
+            root: None,
+            installed: false,
+        },
+    ),
+}
+
+$ mim sync --spec /p/envspec.json
+error: MissingRequiredArgument
+
+$ mim spec
+Cli {
+    verbose: false,
+    json: false,
+    version: false,
+    command: Some(
+        Spec,
+    ),
+}
+

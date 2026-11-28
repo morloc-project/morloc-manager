@@ -1,0 +1,154 @@
+==== -h
+Serve an environment over the network
+
+Usage: mim start [OPTIONS]
+
+Options:
+      --env <ENV>
+          Environment to serve (default: the default environment)
+  -v, --verbose
+          Print container commands to stderr before executing
+      --json
+          Output machine-readable JSON instead of human-readable text
+      --mcp <PROGRAM>
+          Ad-hoc: serve just this one installed module over MCP, ignoring the
+          exposed set. Default (no --mcp) serves the environment's exposed views
+          (managed with `mim view`)
+      --auth-token <TOKEN>
+          Bearer token required on HTTP requests. Falls back to the
+          MORLOC_MCP_TOKEN environment variable
+      --expose
+          Expose the MCP server off-loopback (publish on 0.0.0.0 instead of the
+          default 127.0.0.1). Requires a token and --allow-plaintext
+      --allow-plaintext
+          Acknowledge that an exposed (--expose) MCP endpoint sends its bearer
+          token and traffic in cleartext (no TLS). Required to expose off-box
+      --allow-no-auth
+          Permit an exposed MCP endpoint with no token (an open, unauthenticated
+          server on the network). Strongly discouraged
+      --unsafe
+          DANGEROUS. Serve the loopback MCP endpoint unauthenticated even where
+          it cannot be confined to the host's loopback (Docker Desktop / podman
+          machine), leaving it reachable by any container co-resident on the
+          engine's network. Only use on a host you fully trust
+      --eval-allow-no-auth
+          Serve eval without a bearer token even off-box. Eval asks for one
+          because it runs expressions the caller writes rather than the
+          functions you exported, and a single call can rebuild a pool. It is
+          already waived for a host-confined endpoint
+  -p, --port <PORT>
+          Port to serve on (default: 9000 when serving MCP or eval, else 8080,
+          or the next free port above it). HOST:CONTAINER maps the two where the
+          engine publishes ports, which an exposed container serve does; a
+          host-network, Apptainer or native serve has no mapping
+      --env-var <ENV_VARS>
+          Pass environment variable to the container (KEY=VALUE)
+      --env-file <ENV_FILE>
+          Read environment variables from a file (one KEY=VALUE per line)
+  -x, --engine-arg <ENGINE_ARG>
+          One-shot engine flag, appended to env.flags.yaml `start.<engine>` for
+          this invocation only (repeatable; not persisted)
+      --flagfile <FILE>
+          Use this flag file instead of the environment's env.flags.yaml for
+          this invocation only (the persisted file is not changed). Same schema;
+          -x flags are appended after it
+      --force
+          Replace an already-running server
+      --advertise-host <HOST>
+          Host name or address clients use to reach this serve, put in the
+          printed URLs and MCP client config (default: 127.0.0.1, which only a
+          client on this machine can use)
+  -h, --help
+          Print help
+
+Examples:
+  mim start                       # serve the default environment's exposed set
+  mim start --env myenv -p 9090
+  mim start --mcp mymodule -p 9000   # serve one module as MCP/HTTP
+  mim start --flagfile alt.yaml -p 9090   # a second instance under other flags
+
+==== --help
+Serve an environment over the network
+
+Usage: mim start [OPTIONS]
+
+Options:
+      --env <ENV>
+          Environment to serve (default: the default environment)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+      --mcp <PROGRAM>
+          Ad-hoc: serve just this one installed module over MCP, ignoring the
+          exposed set. Default (no --mcp) serves the environment's exposed views
+          (managed with `mim view`)
+
+      --auth-token <TOKEN>
+          Bearer token required on HTTP requests. Falls back to the
+          MORLOC_MCP_TOKEN environment variable
+
+      --expose
+          Expose the MCP server off-loopback (publish on 0.0.0.0 instead of the
+          default 127.0.0.1). Requires a token and --allow-plaintext
+
+      --allow-plaintext
+          Acknowledge that an exposed (--expose) MCP endpoint sends its bearer
+          token and traffic in cleartext (no TLS). Required to expose off-box
+
+      --allow-no-auth
+          Permit an exposed MCP endpoint with no token (an open, unauthenticated
+          server on the network). Strongly discouraged
+
+      --unsafe
+          DANGEROUS. Serve the loopback MCP endpoint unauthenticated even where
+          it cannot be confined to the host's loopback (Docker Desktop / podman
+          machine), leaving it reachable by any container co-resident on the
+          engine's network. Only use on a host you fully trust
+
+      --eval-allow-no-auth
+          Serve eval without a bearer token even off-box. Eval asks for one
+          because it runs expressions the caller writes rather than the
+          functions you exported, and a single call can rebuild a pool. It is
+          already waived for a host-confined endpoint
+
+  -p, --port <PORT>
+          Port to serve on (default: 9000 when serving MCP or eval, else 8080,
+          or the next free port above it). HOST:CONTAINER maps the two where the
+          engine publishes ports, which an exposed container serve does; a
+          host-network, Apptainer or native serve has no mapping
+
+      --env-var <ENV_VARS>
+          Pass environment variable to the container (KEY=VALUE)
+
+      --env-file <ENV_FILE>
+          Read environment variables from a file (one KEY=VALUE per line)
+
+  -x, --engine-arg <ENGINE_ARG>
+          One-shot engine flag, appended to env.flags.yaml `start.<engine>` for
+          this invocation only (repeatable; not persisted)
+
+      --flagfile <FILE>
+          Use this flag file instead of the environment's env.flags.yaml for
+          this invocation only (the persisted file is not changed). Same schema;
+          -x flags are appended after it
+
+      --force
+          Replace an already-running server
+
+      --advertise-host <HOST>
+          Host name or address clients use to reach this serve, put in the
+          printed URLs and MCP client config (default: 127.0.0.1, which only a
+          client on this machine can use)
+
+  -h, --help
+          Print help
+
+Examples:
+  mim start                       # serve the default environment's exposed set
+  mim start --env myenv -p 9090
+  mim start --mcp mymodule -p 9000   # serve one module as MCP/HTTP
+  mim start --flagfile alt.yaml -p 9090   # a second instance under other flags

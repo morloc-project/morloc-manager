@@ -1,0 +1,54 @@
+==== -h
+Remove all morloc environments
+
+Usage: mim nuke [OPTIONS]
+
+Options:
+      --system   Remove system-scope environments instead of local (requires
+                 root)
+  -v, --verbose  Print container commands to stderr before executing
+      --images   Also remove the base container images the removed environments
+                 were built from, except those a remaining environment still
+                 uses
+      --json     Output machine-readable JSON instead of human-readable text
+      --yes      Skip confirmation prompt
+  -h, --help     Print help
+
+Examples:
+  mim nuke
+  mim nuke --yes
+  mim nuke --images
+  sudo mim nuke --system
+  sudo mim nuke --system --images --yes
+
+==== --help
+Remove all morloc environments
+
+Usage: mim nuke [OPTIONS]
+
+Options:
+      --system
+          Remove system-scope environments instead of local (requires root)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --images
+          Also remove the base container images the removed environments were
+          built from, except those a remaining environment still uses
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+      --yes
+          Skip confirmation prompt
+
+  -h, --help
+          Print help
+
+Examples:
+  mim nuke
+  mim nuke --yes
+  mim nuke --images
+  sudo mim nuke --system
+  sudo mim nuke --system --images --yes

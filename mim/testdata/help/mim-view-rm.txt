@@ -1,0 +1,35 @@
+==== -h
+Remove a module from every view
+
+Usage: mim view rm [OPTIONS] <MODULE>
+
+Arguments:
+  <MODULE>  Module name
+
+Options:
+      --env <ENV>  Environment (default: the default environment)
+  -v, --verbose    Print container commands to stderr before executing
+      --json       Output machine-readable JSON instead of human-readable text
+  -h, --help       Print help
+
+==== --help
+Remove a module from every view
+
+Usage: mim view rm [OPTIONS] <MODULE>
+
+Arguments:
+  <MODULE>
+          Module name
+
+Options:
+      --env <ENV>
+          Environment (default: the default environment)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+  -h, --help
+          Print help

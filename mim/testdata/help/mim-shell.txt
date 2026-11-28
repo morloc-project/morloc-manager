@@ -1,0 +1,70 @@
+==== -h
+Open an interactive shell in an environment
+
+Usage: mim shell [OPTIONS]
+
+Options:
+      --env <ENV>
+          Environment to open a shell in (default: the default environment)
+  -v, --verbose
+          Print container commands to stderr before executing
+      --env-var <ENV_VARS>
+          Pass environment variable to the container (KEY=VALUE)
+      --json
+          Output machine-readable JSON instead of human-readable text
+      --env-file <ENV_FILE>
+          Read environment variables from a file (one KEY=VALUE per line)
+  -x, --engine-arg <ENGINE_ARG>
+          One-shot engine flag, appended to env.flags.yaml `run.<engine>` for
+          this invocation only (repeatable; not persisted)
+      --flagfile <FILE>
+          Use this flag file instead of the environment's env.flags.yaml for
+          this invocation only (the persisted file is not changed). Same schema;
+          -x flags are appended after it
+  -h, --help
+          Print help
+
+Examples:
+  mim shell
+  mim shell --env dev
+
+Without --env, the default environment is used.
+
+==== --help
+Open an interactive shell in an environment
+
+Usage: mim shell [OPTIONS]
+
+Options:
+      --env <ENV>
+          Environment to open a shell in (default: the default environment)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --env-var <ENV_VARS>
+          Pass environment variable to the container (KEY=VALUE)
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+      --env-file <ENV_FILE>
+          Read environment variables from a file (one KEY=VALUE per line)
+
+  -x, --engine-arg <ENGINE_ARG>
+          One-shot engine flag, appended to env.flags.yaml `run.<engine>` for
+          this invocation only (repeatable; not persisted)
+
+      --flagfile <FILE>
+          Use this flag file instead of the environment's env.flags.yaml for
+          this invocation only (the persisted file is not changed). Same schema;
+          -x flags are appended after it
+
+  -h, --help
+          Print help
+
+Examples:
+  mim shell
+  mim shell --env dev
+
+Without --env, the default environment is used.

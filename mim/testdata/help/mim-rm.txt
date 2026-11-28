@@ -1,0 +1,43 @@
+==== -h
+Remove a morloc environment
+
+Usage: mim rm [OPTIONS] [NAMES]...
+
+Arguments:
+  [NAMES]...  Environment name(s) to remove
+
+Options:
+      --system   Remove from system scope (requires root)
+  -v, --verbose  Print container commands to stderr before executing
+      --json     Output machine-readable JSON instead of human-readable text
+  -h, --help     Print help
+
+Examples:
+  mim rm myenv
+  sudo mim rm myenv --system
+
+==== --help
+Remove a morloc environment
+
+Usage: mim rm [OPTIONS] [NAMES]...
+
+Arguments:
+  [NAMES]...
+          Environment name(s) to remove
+
+Options:
+      --system
+          Remove from system scope (requires root)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+  -h, --help
+          Print help
+
+Examples:
+  mim rm myenv
+  sudo mim rm myenv --system

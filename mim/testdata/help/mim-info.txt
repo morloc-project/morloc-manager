@@ -1,0 +1,50 @@
+==== -h
+Show configuration and installed environments
+
+Usage: mim info [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]  Environment name (show details for this environment)
+
+Options:
+      --system    Look up the system-scope environment (when name is shadowed
+                  locally)
+  -v, --verbose   Print container commands to stderr before executing
+      --json      Output machine-readable JSON instead of human-readable text
+      --packages  List every package in the solved world (from pixi.lock) at its
+                  locked version, instead of the summary
+  -h, --help      Print help
+
+Examples:
+  mim info
+  mim info myenv
+
+==== --help
+Show configuration and installed environments
+
+Usage: mim info [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]
+          Environment name (show details for this environment)
+
+Options:
+      --system
+          Look up the system-scope environment (when name is shadowed locally)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+      --packages
+          List every package in the solved world (from pixi.lock) at its locked
+          version, instead of the summary
+
+  -h, --help
+          Print help
+
+Examples:
+  mim info
+  mim info myenv
