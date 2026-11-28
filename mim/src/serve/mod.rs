@@ -184,10 +184,14 @@ pub fn stop_serve_container(engine: ContainerEngine, verbose: bool, name: &str) 
         }
         return apptainer_instance_stop(name);
     }
-    if !crate::container::container_exists(engine, name) {
-        return Err(ManagerError::EnvError(format!(
-            "No serve container running for '{name}'"
-        )));
+    match state::container_serve_probe(engine, name) {
+        crate::container::Probe::Present => {}
+        crate::container::Probe::Absent => {
+            return Err(ManagerError::EnvError(format!("No serve container running for '{name}'")))
+        }
+        crate::container::Probe::Unknown(why) => {
+            return Err(ManagerError::EnvError(format!("cannot tell whether '{name}' is running: {why}.")))
+        }
     }
     if verbose {
         let exe = engine_executable(engine);

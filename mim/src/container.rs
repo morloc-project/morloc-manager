@@ -140,12 +140,39 @@ pub fn engine_installed(engine: ContainerEngine) -> bool {
 #[cfg(test)]
 pub mod test_engine {
     use super::ContainerEngine;
+    use std::cell::Cell;
+
+    thread_local! {
+        static PROGRAM: Cell<Option<&'static str>> = const { Cell::new(None) };
+    }
 
     pub fn executable(engine: ContainerEngine) -> &'static str {
+        if let Some(p) = PROGRAM.with(Cell::get) {
+            return p;
+        }
         match engine {
             ContainerEngine::Docker => "/nonexistent/mim-test-engine/docker",
             ContainerEngine::Podman => "/nonexistent/mim-test-engine/podman",
             ContainerEngine::Apptainer => "/nonexistent/mim-test-engine/apptainer",
+        }
+    }
+
+    /// Run every engine call of this thread through `program` until the
+    /// guard drops.
+    pub fn use_program(program: &str) -> Guard {
+        let p: &'static str = Box::leak(program.to_string().into_boxed_str());
+        Guard(PROGRAM.with(|c| c.replace(Some(p))))
+    }
+
+    /// An engine that fails every call without saying why, as one whose
+    /// socket is down does.
+    pub const UNANSWERING: &str = "/usr/bin/false";
+
+    pub struct Guard(Option<&'static str>);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            PROGRAM.with(|c| c.set(self.0));
         }
     }
 }
@@ -403,27 +430,6 @@ pub fn probe(engine: ContainerEngine, kind: &str, name: &str) -> Probe {
     }
 }
 
-/// Check whether a container with this name exists (running or stopped).
-pub fn container_exists(engine: ContainerEngine, name: &str) -> bool {
-    match argstyle(engine) {
-        ArgStyle::Oci => {
-            let exe = engine_executable(engine);
-            Command::new(exe)
-                .args(["container", "inspect", name])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-        }
-        // For Apptainer, persistent containers live as instances and are
-        // queried via serve.rs. The generic container_exists check on the
-        // OCI side is only meaningful in the OCI world, so report false
-        // here -- callers should go through serve::query_serve_containers
-        // for the Apptainer path.
-        ArgStyle::Apptainer => false,
-    }
-}
 
 /// Remove an engine-managed volume. Quiet and best-effort: a volume that was
 /// never created (an environment removed before it was ever materialized) is not

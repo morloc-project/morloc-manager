@@ -60,12 +60,12 @@ pub(crate) fn recorded_running_serves() -> Vec<serve::ServeContainerInfo> {
                         container::Probe::Absent => continue,
                     }
                 }
-                Some(ServeHandle::Container { engine, name })
-                    if container::container_exists(*engine, name) =>
-                {
-                    (name.clone(), format!("running ({})", engine.name()))
-                }
-                _ => continue,
+                Some(ServeHandle::Container { engine, name }) => match container_serve_probe(*engine, name) {
+                    container::Probe::Present => (name.clone(), format!("running ({})", engine.name())),
+                    container::Probe::Unknown(_) => (name.clone(), format!("unknown ({})", engine.name())),
+                    container::Probe::Absent => continue,
+                },
+                None => continue,
             };
             out.push(serve::ServeContainerInfo {
                 name,
@@ -97,7 +97,7 @@ pub(crate) fn serve_handle_probe(handle: &ServeHandle) -> container::Probe {
 }
 
 /// A container serve's probe; an engine that cannot answer is named as such.
-fn container_serve_probe(engine: ContainerEngine, name: &str) -> container::Probe {
+pub(crate) fn container_serve_probe(engine: ContainerEngine, name: &str) -> container::Probe {
     match container::probe(engine, "container", name) {
         container::Probe::Unknown(why) => container::Probe::Unknown(format!(
             "the container engine did not answer ({why}). Retry where the engine is reachable"
@@ -119,6 +119,38 @@ pub(crate) fn env_serve_probe(scope: Scope, name: &str, ec: &EnvironmentConfig) 
     match ec.backend.container_engine() {
         Some(engine) => container_serve_probe(engine, &serve::serve_container_name(name)),
         None => container::Probe::Absent,
+    }
+}
+
+/// SERVE-3: make way for a new server of environment `name`. A server that is
+/// running is replaced with `force` and refused without it; one that may be
+/// running, because its engine does not answer, is refused either way.
+pub(crate) fn clear_for_start(
+    scope: Scope,
+    name: &str,
+    ec: &EnvironmentConfig,
+    force: bool,
+    verbose: bool,
+) -> Result<()> {
+    let Some(rt) = cfg::read_serve_runtime(scope, name) else { return Ok(()) };
+    match env_serve_probe(scope, name, ec) {
+        container::Probe::Absent => Ok(()),
+        container::Probe::Unknown(why) => {
+            Err(ManagerError::EnvError(format!("cannot tell whether '{name}' is already serving: {why}.")))
+        }
+        container::Probe::Present if !force => Err(ManagerError::EnvError(format!(
+            "'{name}' is already serving on {}:{}. Use --force to replace.",
+            rt.host, rt.port
+        ))),
+        container::Probe::Present => match &rt.handle {
+            Some(handle) => stop_by_handle(handle, verbose),
+            None => {
+                if let Backend::Container(engine) = ec.backend {
+                    serve::stop_serve_container(engine, verbose, &serve::serve_container_name(name))?;
+                }
+                Ok(())
+            }
+        },
     }
 }
 
@@ -186,11 +218,19 @@ pub(crate) fn stop_serve(scope: Scope, env_name: &str, ec: &EnvironmentConfig, f
     // serves, so one reaching here simply is not serving.
     if let Some(engine) = ec.backend.container_engine() {
         let container_name = serve::serve_container_name(env_name);
-        if container::container_exists(engine, &container_name) {
-            serve::stop_serve_container(engine, verbose, &container_name)?;
-            cfg::remove_serve_runtime(scope, env_name);
-            eprintln!("Stopped serving environment: {env_name}");
-            return Ok(());
+        match container_serve_probe(engine, &container_name) {
+            container::Probe::Present => {
+                serve::stop_serve_container(engine, verbose, &container_name)?;
+                cfg::remove_serve_runtime(scope, env_name);
+                eprintln!("Stopped serving environment: {env_name}");
+                return Ok(());
+            }
+            container::Probe::Unknown(why) => {
+                return Err(ManagerError::EnvError(format!(
+                    "cannot tell whether '{env_name}' is serving: {why}."
+                )))
+            }
+            container::Probe::Absent => {}
         }
     }
     Err(ManagerError::EnvError(format!(
@@ -225,4 +265,73 @@ mod tests {
         let err = refuse_unless_absent(Probe::Unknown("down".into()), "x".into()).unwrap_err();
         assert!(err.to_string().contains("down"), "{err}");
     }
+
+    fn record_without_handle(scope: Scope, name: &str) {
+        let rt = ServeRuntime {
+            mcp: Vec::new(),
+            api: Vec::new(),
+            eval: false,
+            host: "127.0.0.1".to_string(),
+            port: 8080,
+            token_required: false,
+            handle: None,
+        };
+        cfg::write_serve_runtime(scope, name, &rt).unwrap();
+    }
+
+    fn podman_env(name: &str) -> EnvironmentConfig {
+        let ec = EnvironmentConfig::new_backend(
+            name.to_string(), Backend::Container(ContainerEngine::Podman), "base:1".to_string(), None, None,
+            Vec::new(), Vec::new(),
+        );
+        cfg::write_env_config(Scope::Local, name, &ec).unwrap();
+        ec
+    }
+
+    /// SERVE-7: a container server the engine cannot vouch for is listed as
+    /// unknown, as a native one is, not left out.
+    #[test]
+    fn status_lists_a_server_its_engine_cannot_vouch_for() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        podman_env("e");
+        record_without_handle(Scope::Local, "e");
+        let mut rt = cfg::read_serve_runtime(Scope::Local, "e").unwrap();
+        rt.handle = Some(ServeHandle::Container { engine: ContainerEngine::Podman, name: "morloc-serve-u-e".to_string() });
+        cfg::write_serve_runtime(Scope::Local, "e", &rt).unwrap();
+        let _engine = container::test_engine::use_program(container::test_engine::UNANSWERING);
+        let listed = recorded_running_serves();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].status, "unknown (podman)");
+    }
+
+    /// SERVE-3: `stop` of a record that names no launch handle does not take an
+    /// engine that cannot answer for one with nothing running.
+    #[test]
+    fn stop_refuses_while_the_engine_cannot_say_whether_a_legacy_server_runs() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        let ec = podman_env("e");
+        record_without_handle(Scope::Local, "e");
+        let _engine = container::test_engine::use_program(container::test_engine::UNANSWERING);
+        let err = stop_serve(Scope::Local, "e", &ec, false, false).unwrap_err();
+        assert!(err.to_string().contains("cannot tell whether 'e' is serving"), "{err}");
+        assert!(cfg::read_serve_runtime(Scope::Local, "e").is_some(), "the record is kept");
+    }
+
+    /// SERVE-3: a server that may be running is never joined by a second,
+    /// whether or not its record names how it was launched.
+    #[test]
+    fn start_refuses_while_the_engine_cannot_say_whether_a_legacy_server_runs() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        let ec = podman_env("e");
+        record_without_handle(Scope::Local, "e");
+        let _engine = container::test_engine::use_program(container::test_engine::UNANSWERING);
+        for force in [false, true] {
+            let err = clear_for_start(Scope::Local, "e", &ec, force, false).unwrap_err();
+            assert!(err.to_string().contains("cannot tell whether 'e' is already serving"), "{err}");
+        }
+    }
+
 }

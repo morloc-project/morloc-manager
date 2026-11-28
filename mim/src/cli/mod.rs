@@ -76,8 +76,7 @@ use crate::serve::plan::{
     resolve_serve_spec, validate_allow_module,
 };
 use crate::serve::state::{
-    env_serve_probe, find_running_serve_container, recorded_running_serves, require_not_serving,
-    serve_handle_probe, stop_by_handle, stop_serve,
+    env_serve_probe, find_running_serve_container, recorded_running_serves, require_not_serving, stop_by_handle, stop_serve,
 };
 use crate::types::{*};
 
@@ -3077,47 +3076,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             // old one down first so nothing is stranded. A record with no handle is
             // still probed via the env's backend, so a container serve is not
             // silently replaced.
-            if let Some(rt) = cfg::read_serve_runtime(env_scope, &env_name) {
-                let alive = match &rt.handle {
-                    Some(handle) => match serve_handle_probe(handle) {
-                        container::Probe::Present => true,
-                        container::Probe::Absent => false,
-                        // SERVE-3: a server that may be alive is never joined by a second.
-                        container::Probe::Unknown(why) => {
-                            return Err(ManagerError::EnvError(format!(
-                                "cannot tell whether '{env_name}' is already serving: {why}."
-                            )))
-                        }
-                    },
-                    None => match ec.backend {
-                        Backend::Container(engine) => container::container_exists(
-                            engine,
-                            &serve::serve_container_name(&env_name),
-                        ),
-                        Backend::Native => false,
-                    },
-                };
-                if alive {
-                    if !force {
-                        return Err(ManagerError::EnvError(format!(
-                            "'{env_name}' is already serving on {}:{}. Use --force to replace.",
-                            rt.host, rt.port
-                        )));
-                    }
-                    match &rt.handle {
-                        Some(handle) => stop_by_handle(handle, verbose)?,
-                        None => {
-                            if let Backend::Container(engine) = ec.backend {
-                                let _ = serve::stop_serve_container(
-                                    engine,
-                                    verbose,
-                                    &serve::serve_container_name(&env_name),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
+            serve::state::clear_for_start(env_scope, &env_name, &ec, force, verbose)?;
             // Backend-neutral orchestration: WHAT to serve (a --mcp one-off or the
             // exposed set) + the port. One listener serves both adapters; MCP
             // defaults to 9000, API-only to 8080, auto-picking a free port.
@@ -3229,11 +3188,19 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                     Some(ServeHandle::Container { name, .. }) => name,
                     _ => serve::serve_container_name(n),
                 };
-                if !container::container_exists(engine, &cname) {
-                    return Err(ManagerError::EnvError(format!(
-                        "No serve container running for environment '{n}'{}",
-                        sudo_hint()
-                    )));
+                match serve::state::container_serve_probe(engine, &cname) {
+                    container::Probe::Present => {}
+                    container::Probe::Absent => {
+                        return Err(ManagerError::EnvError(format!(
+                            "No serve container running for environment '{n}'{}",
+                            sudo_hint()
+                        )))
+                    }
+                    container::Probe::Unknown(why) => {
+                        return Err(ManagerError::EnvError(format!(
+                            "cannot tell whether environment '{n}' is serving: {why}."
+                        )))
+                    }
                 }
                 (cname, engine, cfg::env_data_dir(scope, &env_name).join("logs"))
             } else {

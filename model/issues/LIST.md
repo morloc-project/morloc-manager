@@ -101,7 +101,7 @@ compiler model/runtime/issues/build-and-text.md.
 ENV-4, SERVE-3/6/7. Apptainer stays a backend, as ENV-4 says (user,
 2026-11-28); fixing it is its own work. Broken:
 image build emits Docker argv and never sets `base_sif`/`layered_sif`;
-`container_exists` is always false; serve needs a `%startscript` mim never
+the container probe answers Absent for an Apptainer serve; serve needs a `%startscript` mim never
 writes, and gets no read-only root, `MORLOC_IMMUTABLE` or shm size; `run`
 exports no `MORLOC_ENV`/`MORLOC_BUILD_HOOK`/`MORLOC_BIN`.
 Also F130.
@@ -313,11 +313,6 @@ check are judged by the compiler.
 ### F122 `modify` checks root for `--system` defaults after renaming
 `modify --env-name y --set-default --system` as non-root renames the env
 (and writes certs), then fails `check_system_write_access`. Read.
-
-### F123 `start` treats an unanswered probe as not serving
-SERVE-3. For a serve record with no handle, `start` uses the boolean
-`container_exists`, so an engine that does not answer counts as absent and
-a second server can start. `env_serve_probe` refuses instead. Read.
 
 ### F125 Dev-env rematerialize skips `forget_agent_solve`
 The dev branch of `rematerialize_world` returns before the call the native
