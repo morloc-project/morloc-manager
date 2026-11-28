@@ -396,3 +396,8 @@ Read.
 `container_run` inherits stderr, so `serve_environment`'s
 `run_err` is empty and its "port is already in use" message never shows.
 Read.
+
+### F154 An env.yaml's name is not checked against its directory
+ENV-1. `read_env_config` takes the `name:` an env.yaml holds without
+comparing it with the directory it was found under, so `info` shows one
+name for an environment commands know by another. Read.

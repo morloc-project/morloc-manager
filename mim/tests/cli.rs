@@ -118,12 +118,30 @@ fn info_fixtures(home: &std::path::Path) {
     for (name, yaml) in [
         ("n", "name: n\nengine: native\nbase_image: none\n"),
         ("c", "name: c\nengine: podman\nbase_image: docker.io/library/ubuntu:24.04\nmorloc_version: 0.98.1\n"),
+        (
+            "a",
+            "name: a\nengine: apptainer\nbase_image: docker.io/library/ubuntu:24.04\nmorloc_version: 0.98.1\n\
+             built_image: morloc-env-a:1\nbase_sif: /nonexistent/base.sif\nlayered_sif: /nonexistent/layered.sif\n\
+             singularity_def: 'Bootstrap: localimage'\ndockerfile: 'FROM x'\n",
+        ),
+        (
+            "d",
+            "name: d\nengine: docker\nbase_image: docker.io/library/debian:12\nmorloc_version: 0.97.0\n\
+             built_image: morloc-env-d:2\nmount_home: /nonexistent/home\nsystem_packages: [curl, git]\n\
+             conda_packages: [jq]\ncert_bundle: /nonexistent/ca.pem\ncert_fingerprints: [ab12]\n\
+             dev: {source: /nonexistent/morloc}\n",
+        ),
     ] {
         let dir = home.join("config/morloc/environments").join(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("env.yaml"), yaml).unwrap();
         std::fs::create_dir_all(home.join("data/morloc/environments").join(name)).unwrap();
     }
+    std::fs::write(
+        home.join("config/morloc/environments/d/env.flags.yaml"),
+        "run:\n  all: [--ipc=host]\n  podman: [--userns=keep-id]\nstart:\n  docker: [--init]\n",
+    )
+    .unwrap();
 }
 
 /// `mim info` of each kind of environment, as text and as JSON. What depends
@@ -141,6 +159,10 @@ fn info_output_is_unchanged() {
         &["--json", "info", "n"],
         &["info", "c"],
         &["--json", "info", "c"],
+        &["info", "a"],
+        &["--json", "info", "a"],
+        &["info", "d"],
+        &["--json", "info", "d"],
         &["info", "c", "--packages"],
         &["--json", "info", "c", "--packages"],
     ];
@@ -156,3 +178,4 @@ fn info_output_is_unchanged() {
     }
     testsupport::golden("cli/info.txt", &out);
 }
+

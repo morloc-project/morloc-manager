@@ -2,7 +2,7 @@
 
 ### ENV-1 An environment is a name in a scope
 Intent: ruled 2026-11-15
-Code: conforms 2026-11-15
+Code: deviates F154
 Tests: a_lookup_refuses_a_name_that_leaves_the_tree, a_listed_legacy_environment_is_found
 
 The scope is *local* (one user) or *system* (every user on the machine).

@@ -163,6 +163,225 @@ exit: 0
 }
 --- stderr
 
+$ mim info a
+exit: 0
+--- stdout
+Name:      a
+Scope:     local
+Default:   no
+Backend:   apptainer
+Morloc:    0.98.1
+Status:    materialized
+
+Folders (host):
+  Data dir:     $HOME/data/morloc/environments/a
+  Runtime:      $HOME/data/morloc/environments/a/runtime
+  Pixi:         $HOME/data/morloc/environments/a/pixi
+  Requirements: $HOME/data/morloc/environments/a/requirements
+  Cache:        $HOME/data/morloc/environments/a/cache
+  Config:       $HOME/config/morloc/environments/a/env.yaml
+
+Environment (exported into run/serve):
+  HOME=<host $HOME>
+  MORLOC_HOME=/opt/morloc
+  MORLOC_STATE=/opt/morloc-state
+  MORLOC_BIN_LINK_DIR=<host $HOME>/.local/share/morloc/bin
+  PATH=<host $HOME>/.local/share/morloc/bin:/opt/morloc/bin:/opt/morloc-runtime:/env/.pixi/envs/default/bin:/opt/.ghcup/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+Dependencies (locked):
+  not solved yet (run `update`)
+
+Container:
+  Image:        morloc-env-a:1  (OCI fallback)
+  Base SIF:     /nonexistent/base.sif (MISSING)
+  Layered SIF:  /nonexistent/layered.sif (MISSING)
+  Def file:     $HOME/config/morloc/environments/a/recipe.def (MISSING)
+  Dockerfile:   $HOME/config/morloc/environments/a/Dockerfile (MISSING) (OCI fallback)
+  Flags:        none (`mim modify --flagfile <file>` to add)
+--- stderr
+
+$ mim --json info a
+exit: 0
+--- stdout
+{
+  "name": "a",
+  "scope": "local",
+  "is_default": false,
+  "backend": "apptainer",
+  "morloc_version": "0.98.1",
+  "materialized": true,
+  "folders": {
+    "data_dir": "$HOME/data/morloc/environments/a",
+    "runtime": "$HOME/data/morloc/environments/a/runtime",
+    "pixi": "$HOME/data/morloc/environments/a/pixi",
+    "requirements": "$HOME/data/morloc/environments/a/requirements",
+    "cache": "$HOME/data/morloc/environments/a/cache",
+    "config": "$HOME/config/morloc/environments/a/env.yaml"
+  },
+  "environment": {
+    "HOME": "<host $HOME>",
+    "MORLOC_BIN_LINK_DIR": "<host $HOME>/.local/share/morloc/bin",
+    "MORLOC_HOME": "/opt/morloc",
+    "MORLOC_STATE": "/opt/morloc-state",
+    "PATH": "<host $HOME>/.local/share/morloc/bin:/opt/morloc/bin:/opt/morloc-runtime:/env/.pixi/envs/default/bin:/opt/.ghcup/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  },
+  "dependencies": {
+    "languages": [],
+    "pinned": [],
+    "installed": [],
+    "packages": []
+  },
+  "container": {
+    "image": "morloc-env-a:1",
+    "dockerfile": "$HOME/config/morloc/environments/a/Dockerfile",
+    "base_sif": "/nonexistent/base.sif",
+    "layered_sif": "/nonexistent/layered.sif",
+    "deffile": "$HOME/config/morloc/environments/a/recipe.def",
+    "flags": {}
+  }
+}
+--- stderr
+
+$ mim info d
+exit: 0
+--- stdout
+Name:      d
+Scope:     local
+Default:   no
+Backend:   docker
+Arch:      $ARCH  (native)
+Mode:      dev (compiler built from source by developer)
+  Source:      /nonexistent/morloc
+Stdlib:    0.97.0
+Status:    materialized
+CA bundle: /nonexistent/ca.pem  (1 certificate(s), source not owned by mim)
+
+Folders (host):
+  Data dir:     $HOME/data/morloc/environments/d
+  Runtime:      $HOME/data/morloc/environments/d/runtime
+  Pixi:         $HOME/data/morloc/environments/d/pixi
+  Requirements: $HOME/data/morloc/environments/d/requirements
+  Cache:        $HOME/data/morloc/environments/d/cache
+  Home:         /nonexistent/home  (host-mounted $HOME; kept by `mim rm`)
+  Config:       $HOME/config/morloc/environments/d/env.yaml
+
+Environment (exported into run/serve):
+  MORLOC_HOME=/opt/morloc
+  MORLOC_STATE=/opt/morloc-state
+  HOME=/home/morloc
+  PATH=/opt/morloc/bin:/opt/morloc-runtime:/env/.pixi/envs/default/bin:/opt/.ghcup/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  PIXI_CACHE_DIR=/opt/morloc-pixi-cache
+  LANG=C.UTF-8
+  LC_ALL=C.UTF-8
+  MORLOC_BIN_LINK=off
+  CARGO_HOME=/opt/morloc-state/.cargo
+  _MORLOC_ENV=container
+  _MORLOC_ENV_STORE=/opt/morloc-state
+  _MORLOC_BUILD_HOOK=/opt/morloc-runtime/mim
+  _MORLOC_BIN=/opt/morloc-runtime/morloc
+  _MORLOC_PIXI=/opt/pixi/bin/pixi
+  _MORLOC_PIXI_DIR=/env
+  _MORLOC_ENV_CONTRACT=1
+
+Dependencies (locked):
+  not solved yet (run `update`)
+  System:     curl git
+  Conda:      jq
+
+Container:
+  Image:        morloc-env-d:2
+  Base image:   docker.io/library/debian:12
+  SHM size:     2g
+  Dockerfile:   none
+  Flags:        $HOME/config/morloc/environments/d/env.flags.yaml
+    run         --ipc=host
+    start       --init
+--- stderr
+
+$ mim --json info d
+exit: 0
+--- stdout
+{
+  "name": "d",
+  "scope": "local",
+  "is_default": false,
+  "backend": "docker",
+  "arch": "$ARCH",
+  "morloc_version": "0.97.0",
+  "dev": {
+    "source": "/nonexistent/morloc"
+  },
+  "materialized": true,
+  "folders": {
+    "data_dir": "$HOME/data/morloc/environments/d",
+    "runtime": "$HOME/data/morloc/environments/d/runtime",
+    "pixi": "$HOME/data/morloc/environments/d/pixi",
+    "requirements": "$HOME/data/morloc/environments/d/requirements",
+    "cache": "$HOME/data/morloc/environments/d/cache",
+    "home": "/nonexistent/home",
+    "mount_home": "/nonexistent/home",
+    "config": "$HOME/config/morloc/environments/d/env.yaml"
+  },
+  "environment": {
+    "CARGO_HOME": "/opt/morloc-state/.cargo",
+    "HOME": "/home/morloc",
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+    "MORLOC_BIN_LINK": "off",
+    "MORLOC_HOME": "/opt/morloc",
+    "MORLOC_STATE": "/opt/morloc-state",
+    "PATH": "/opt/morloc/bin:/opt/morloc-runtime:/env/.pixi/envs/default/bin:/opt/.ghcup/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "PIXI_CACHE_DIR": "/opt/morloc-pixi-cache",
+    "_MORLOC_BIN": "/opt/morloc-runtime/morloc",
+    "_MORLOC_BUILD_HOOK": "/opt/morloc-runtime/mim",
+    "_MORLOC_ENV": "container",
+    "_MORLOC_ENV_CONTRACT": "1",
+    "_MORLOC_ENV_STORE": "/opt/morloc-state",
+    "_MORLOC_PIXI": "/opt/pixi/bin/pixi",
+    "_MORLOC_PIXI_DIR": "/env"
+  },
+  "dependencies": {
+    "languages": [],
+    "pinned": [],
+    "installed": [],
+    "system_packages": [
+      "curl",
+      "git"
+    ],
+    "conda_packages": [
+      "jq"
+    ],
+    "packages": []
+  },
+  "cert_bundle": {
+    "source": "/nonexistent/ca.pem",
+    "fingerprints": [
+      "ab12"
+    ]
+  },
+  "container": {
+    "image": "morloc-env-d:2",
+    "base_image": "docker.io/library/debian:12",
+    "shm_size": "2g",
+    "flags": {
+      "run": {
+        "all": [
+          "--ipc=host"
+        ],
+        "podman": [
+          "--userns=keep-id"
+        ]
+      },
+      "start": {
+        "docker": [
+          "--init"
+        ]
+      }
+    }
+  }
+}
+--- stderr
+
 $ mim info c --packages
 exit: 0
 --- stdout

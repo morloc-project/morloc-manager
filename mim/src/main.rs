@@ -14,6 +14,7 @@ mod envagent;
 mod envvars;
 mod envlock;
 mod environment;
+mod envinfo;
 mod error;
 mod fhs;
 mod freeze;
