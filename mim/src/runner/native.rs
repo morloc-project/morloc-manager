@@ -170,9 +170,7 @@ pub(crate) fn native_run_env(
     let cwd = std::env::current_dir().unwrap_or_else(|_| data_dir.clone());
     let shell_exe = if req.shell {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-            eprintln!("Error: an interactive shell requires a terminal (TTY).");
-            eprintln!("If connecting over SSH, use: ssh -t <host> mim shell");
-            std::process::exit(1);
+            return Err(ManagerError::NoTerminal);
         }
         Some(std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string()))
     } else {
@@ -193,7 +191,7 @@ pub(crate) fn native_run_env(
     if status.success() {
         Ok(())
     } else {
-        std::process::exit(command_exit_code(status));
+        Err(ManagerError::ChildExited(command_exit_code(status)))
     }
 }
 
@@ -439,6 +437,46 @@ fn native_router_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RUN-3: a native command that fails is an error carrying its status,
+    /// a signal's as 128 plus its number; the run does not end the process.
+    #[test]
+    fn a_failed_native_command_is_an_error_carrying_its_status() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        let ec = EnvironmentConfig::new_backend(
+            "n".to_string(), Backend::Native, String::new(), None, None, Vec::new(), Vec::new(),
+        );
+        cfg::write_env_config(Scope::Local, "n", &ec).unwrap();
+        std::fs::create_dir_all(cfg::env_data_dir(Scope::Local, "n")).unwrap();
+        let bin = cfg::data_dir(Scope::Local).join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("pixi"), "").unwrap();
+        std::fs::write(bin.join(".pixi-version"), crate::provision::PIXI_VERSION).unwrap();
+        let runtime = NativeRuntime {
+            activation_env: vec![("PATH".to_string(), "/usr/bin:/bin".to_string())],
+            manager_version: None,
+            morloc_bin: None,
+            fhs_wrapper: None,
+            stale_capture: false,
+        };
+        cfg::write_native_runtime(Scope::Local, "n", &runtime).unwrap();
+        let env = runner::ResolvedEnv { name: "n".to_string(), scope: Scope::Local, ec };
+        for (script, code) in [("exit 3", 3), ("kill -9 $$", 137)] {
+            let req = runner::RunRequest {
+                verbose: false,
+                shell: false,
+                args: ["sh", "-c", script].iter().map(|s| s.to_string()).collect(),
+                user_env: Vec::new(),
+                engine_args: Vec::new(),
+                flagfile: None,
+                phase: Phase::Run,
+                slurm_bridge: false,
+            };
+            assert_eq!(native_run_env(&env, &req).unwrap_err(), ManagerError::ChildExited(code), "{script}");
+        }
+    }
+
     /// RUN-1, RUN-6: the host command a native `run` and `shell` launch. The
     /// activation, mim and the user all set `A`/`MORLOC_HOME`, so the golden
     /// pins which wins.

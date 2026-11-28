@@ -45,10 +45,8 @@ pub(crate) fn capture_envspec(
 }
 
 /// Run a command in the environment and CAPTURE its stdout, returning it as a
-/// String. Unlike `run_in_env` (which streams stdio and, on a non-zero child
-/// exit, calls `std::process::exit`), this returns a normal `Result`: a non-zero
-/// exit becomes an `Err` carrying the child's stderr, so callers can recover and
-/// the process is never killed from inside. The child's stderr is passed through
+/// String. Unlike `run_in_env`, which streams stdio, a non-zero exit becomes
+/// an `Err` carrying the child's stderr. The child's stderr is passed through
 /// (native) / surfaced on failure (container), so diagnostics stay visible.
 fn capture_in_env(
     target: (String, Scope, EnvironmentConfig),

@@ -116,9 +116,7 @@ pub(crate) fn container_run_env(
 
     let platform = ec.oci_arch()?;
     if shell && (!io::stdin().is_terminal() || !io::stdout().is_terminal()) {
-        eprintln!("Error: an interactive shell requires a terminal (TTY).");
-        eprintln!("If connecting over SSH, use: ssh -t <host> mim shell");
-        std::process::exit(1);
+        return Err(ManagerError::NoTerminal);
     }
     let target = launch::Target {
         engine,
@@ -147,7 +145,7 @@ pub(crate) fn container_run_env(
         return Ok(());
     }
     match container_command_status(engine, status) {
-        Some(code) => std::process::exit(code),
+        Some(code) => Err(ManagerError::ChildExited(code)),
         None => Err(ManagerError::EngineError {
             engine,
             code: engine_failure_status(engine),

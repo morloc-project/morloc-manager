@@ -342,10 +342,6 @@ The two flags do not conflict in clap, and `--off` wins. Read
 and `morloc make` inside the container, where only the cwd is mounted (at
 /work). Read (cli/mod.rs install arm).
 
-### F134 A failed `run --slurm-bridge` leaves its socket behind
-`run_with_config` calls `process::exit` with the child's code, which skips
-the bridge handle's drop. Read.
-
 ### F135 An Apptainer serve is not immutable
 `serve_apptainer_instance` sets no `MORLOC_IMMUTABLE`, no home mount, no
 read-only root and no shm size, so a build in a served env may provision

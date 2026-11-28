@@ -47,6 +47,14 @@ pub enum ManagerError {
 
     #[error("Doctor found problems")]
     DoctorFailed,
+
+    /// A command run in an environment exited with this status; its own
+    /// output said why, and mim exits with the same status.
+    #[error("the command exited with status {0}")]
+    ChildExited(i32),
+
+    #[error("Error: an interactive shell requires a terminal (TTY).\nIf connecting over SSH, use: ssh -t <host> mim shell")]
+    NoTerminal,
 }
 
 pub type Result<T> = std::result::Result<T, ManagerError>;

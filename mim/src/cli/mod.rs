@@ -1137,22 +1137,36 @@ pub(crate) fn main() -> ExitCode {
     match dispatch(cli.verbose, cli.json, cmd) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            // A failed doctor has already printed its report, which says what
-            // failed; the failure is only the exit status.
-            if err != ManagerError::DoctorFailed {
+            if let Some(text) = error_text(&err, cli.json) {
                 if cli.json {
-                    println!("{}", serde_json::json!({"error": format!("{err}")}));
+                    println!("{text}");
                 } else {
-                    eprintln!("{err}");
+                    eprintln!("{text}");
                 }
             }
-            if let ManagerError::EngineError { code, .. } = &err {
-                ExitCode::from(*code as u8)
-            } else {
-                ExitCode::FAILURE
-            }
+            ExitCode::from(exit_status(&err))
         }
     }
+}
+
+/// What `main` prints for an error, if anything: a failed doctor has printed
+/// its report and a failed command its own output, which say what failed.
+fn error_text(err: &ManagerError, json: bool) -> Option<String> {
+    match err {
+        ManagerError::DoctorFailed | ManagerError::ChildExited(_) => None,
+        _ if json => Some(serde_json::json!({"error": format!("{err}")}).to_string()),
+        _ => Some(err.to_string()),
+    }
+}
+
+/// The process's exit status for an error: a failed command's or engine's
+/// own, else 1. A status outside 1..=255 is 1, so a failure never exits 0.
+fn exit_status(err: &ManagerError) -> u8 {
+    let own = match err {
+        ManagerError::ChildExited(code) | ManagerError::EngineError { code, .. } => *code,
+        _ => 1,
+    };
+    u8::try_from(own).ok().filter(|c| *c != 0).unwrap_or(1)
 }
 
 /// Whether `cmd` writes JSON under `--json`. A command that does not is refused
@@ -3653,6 +3667,27 @@ mod tests {
 
     
     use crate::test_fixtures::{running_as_root, ScopeFixture};
+
+    /// RUN-3: mim exits with a failed command's own status, printing nothing
+    /// over its output, and never exits 0 for a failure.
+    #[test]
+    fn a_failed_command_exits_with_its_own_status() {
+        assert_eq!(exit_status(&ManagerError::ChildExited(3)), 3);
+        assert_eq!(exit_status(&ManagerError::ChildExited(130)), 130);
+        assert_eq!(error_text(&ManagerError::ChildExited(3), false), None);
+        assert_eq!(error_text(&ManagerError::ChildExited(3), true), None);
+        for code in [0, 256, -1] {
+            assert_eq!(exit_status(&ManagerError::ChildExited(code)), 1, "{code}");
+        }
+        let engine = ManagerError::EngineError { engine: ContainerEngine::Podman, code: 125, stderr: String::new() };
+        assert_eq!(exit_status(&engine), 125);
+        assert_eq!(exit_status(&ManagerError::NoCommand), 1);
+        assert_eq!(
+            error_text(&ManagerError::NoTerminal, false).as_deref(),
+            Some("Error: an interactive shell requires a terminal (TTY).\nIf connecting over SSH, use: ssh -t <host> mim shell")
+        );
+        assert_eq!(exit_status(&ManagerError::NoTerminal), 1);
+    }
 
     // ---- CLI shape: --env selector, --env-var rename, shell, no select ----
 

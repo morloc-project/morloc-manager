@@ -29,7 +29,7 @@ toolchain in step (DEP-1).
 ### RUN-3 The exit status is the command's
 Intent: proposed
 Code: deviates F15
-Tests: a_command_status_is_never_taken_for_an_engine_error
+Tests: a_command_status_is_never_taken_for_an_engine_error, a_failed_command_exits_with_its_own_status, a_failed_native_command_is_an_error_carrying_its_status
 
 mim exits with the status of the command it ran. A failure of mim or the
 engine before the command starts is reported as such and never confused
