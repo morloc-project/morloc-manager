@@ -179,3 +179,29 @@ fn info_output_is_unchanged() {
     testsupport::golden("cli/info.txt", &out);
 }
 
+/// `mim doctor` of an unbuilt native and podman environment, as text and
+/// JSON, on a host with no engine; what depends on the machine is masked as
+/// in `info_output_is_unchanged`.
+#[test]
+fn doctor_output_is_unchanged() {
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        a => a,
+    };
+    let exe = env!("CARGO_BIN_EXE_mim");
+    let cases: &[&[&str]] = &[
+        &["doctor", "--env", "n"],
+        &["--json", "doctor", "--env", "n"],
+        &["doctor", "--env", "c"],
+        &["--json", "doctor", "--env", "c"],
+        &["doctor", "--env", "d", "--strict"],
+    ];
+    let mut out = String::new();
+    for args in cases {
+        let (code, stdout, stderr) = run_with(args, info_fixtures);
+        let masked: String =
+            stdout.replace(exe, "$MIM").lines().map(|l| format!("{}\n", l.replace(arch, "$ARCH"))).collect();
+        out.push_str(&format!("$ mim {}\nexit: {code}\n--- stdout\n{masked}--- stderr\n{stderr}\n", args.join(" ")));
+    }
+    testsupport::golden("cli/doctor.txt", &out);
+}
