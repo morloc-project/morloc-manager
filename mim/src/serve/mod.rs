@@ -577,37 +577,8 @@ fn serve_apptainer_instance(
         ports.first().map(|(h, _)| *h).unwrap_or(8080)
     );
 
-    let mh = CONTAINER_MORLOC_HOME;
-
     let exe = engine_executable(ContainerEngine::Apptainer);
-    let mut argv: Vec<String> = vec!["instance".to_string(), "start".to_string()];
-    // The same three-way mount the OCI path uses. Apptainer has no volumes, so
-    // the conda prefix comes straight from the host dir under `<env>/pixi`, which
-    // is where it lives on the Linux-only filesystems Apptainer runs on.
-    let (binds, _volumes) = crate::paths::base_mounts(data_dir);
-    for (src, dest) in binds {
-        argv.push("--bind".to_string());
-        argv.push(format!("{src}:{dest}"));
-    }
-    argv.push("--env".to_string());
-    argv.push(format!("PATH={}", container_path(mh)));
-    argv.push("--env".to_string());
-    argv.push(format!("MORLOC_HOME={mh}"));
-    argv.push("--env".to_string());
-    argv.push(format!("MORLOC_STATE={CONTAINER_MORLOC_STATE}"));
-    for (k, v) in user_env {
-        argv.push("--env".to_string());
-        argv.push(format!("{k}={v}"));
-    }
-    for f in extra_flags {
-        argv.push(f.clone());
-    }
-    argv.push(image.to_string());
-    argv.push(instance_name.to_string());
-    // After the instance name, args are forwarded to the image's startscript,
-    // which dispatches on them (a router serve, an `mcp --http-port` serve, or
-    // a user's custom %startscript). The caller supplies the full command.
-    argv.extend(command.iter().cloned());
+    let argv = apptainer_serve_argv(image, data_dir, instance_name, extra_flags, user_env, command);
 
     if verbose {
         let quoted: Vec<String> = argv
@@ -638,6 +609,47 @@ fn serve_apptainer_instance(
     eprintln!("  Stop:   mim stop");
     eprintln!("  Status: mim status");
     Ok(())
+}
+
+/// The `apptainer` argv that starts a serve instance.
+fn apptainer_serve_argv(
+    image: &str,
+    data_dir: &str,
+    instance_name: &str,
+    extra_flags: &[String],
+    user_env: &[(String, String)],
+    command: &[String],
+) -> Vec<String> {
+    let mh = CONTAINER_MORLOC_HOME;
+    let mut argv: Vec<String> = vec!["instance".to_string(), "start".to_string()];
+    // The same three-way mount the OCI path uses. Apptainer has no volumes, so
+    // the conda prefix comes straight from the host dir under `<env>/pixi`, which
+    // is where it lives on the Linux-only filesystems Apptainer runs on.
+    let (binds, _volumes) = crate::paths::base_mounts(data_dir);
+    for (src, dest) in binds {
+        argv.push("--bind".to_string());
+        argv.push(format!("{src}:{dest}"));
+    }
+    argv.push("--env".to_string());
+    argv.push(format!("PATH={}", container_path(mh)));
+    argv.push("--env".to_string());
+    argv.push(format!("MORLOC_HOME={mh}"));
+    argv.push("--env".to_string());
+    argv.push(format!("MORLOC_STATE={CONTAINER_MORLOC_STATE}"));
+    for (k, v) in user_env {
+        argv.push("--env".to_string());
+        argv.push(format!("{k}={v}"));
+    }
+    for f in extra_flags {
+        argv.push(f.clone());
+    }
+    argv.push(image.to_string());
+    argv.push(instance_name.to_string());
+    // After the instance name, args are forwarded to the image's startscript,
+    // which dispatches on them (a router serve, an `mcp --http-port` serve, or
+    // a user's custom %startscript). The caller supplies the full command.
+    argv.extend(command.iter().cloned());
+    argv
 }
 
 /// Stop a running Apptainer instance by name. Returns Ok(()) when no such
@@ -842,6 +854,41 @@ mod tests {
         assert_eq!(serve_user_from(None, some("DOMAIN\\j doe")), "DOMAIN_j_doe");
     }
     use super::*;
+    use crate::test_fixtures::argv_text;
+
+    /// SERVE-6: the container a serve launches, and the Apptainer instance.
+    #[test]
+    fn serve_launches_are_unchanged() {
+        let data = tempfile::tempdir().unwrap();
+        let d = data.path().to_string_lossy().to_string();
+        let user = vec![("A".to_string(), "user".to_string())];
+        let secret = vec![("MORLOC_MCP_TOKEN".to_string(), "s3cret".to_string())];
+        let flags: Vec<String> = ["-e", "A=flag"].iter().map(|s| s.to_string()).collect();
+        let command: Vec<String> = ["morloc-nexus", "--router"].iter().map(|s| s.to_string()).collect();
+        let mut out = String::new();
+        for engine in [ContainerEngine::Podman, ContainerEngine::Docker] {
+            let cfg = serve_run_config(
+                "img:1", &d, "morloc-serve-u-e", &[(8080, 8080)], Some("127.0.0.1"), None, &flags,
+                &Some("2g".to_string()), &user, &secret, &command, None, ":z", Some(Arch::X86_64),
+            )
+            .unwrap();
+            out.push_str(&format!("== serve ({})\n{}\n\n", engine.name(), argv_text(engine, &cfg, data.path())));
+        }
+        let mounted_home = format!("{d}/mounted-home");
+        std::fs::create_dir_all(&mounted_home).unwrap();
+        let cfg = serve_run_config(
+            "img:1", &d, "morloc-serve-u-e", &[(8080, 8080)], None, Some("host"), &[], &None, &[], &[], &command,
+            Some(&mounted_home), "", None,
+        )
+        .unwrap();
+        out.push_str(&format!(
+            "== serve, host network, mounted home (podman)\n{}\n\n",
+            argv_text(ContainerEngine::Podman, &cfg, data.path())
+        ));
+        let argv = apptainer_serve_argv("img.sif", &d, "morloc-serve-u-e", &flags, &user, &command);
+        out.push_str(&format!("== serve instance (apptainer)\n{}\n", argv.join("\n").replace(&d, "$DATA")));
+        crate::testsupport::golden("launch/serve.txt", &out);
+    }
 
     /// Every bind in a served container is a host directory the run path also
     /// mounts, and on an SELinux host each is readable only once relabelled.

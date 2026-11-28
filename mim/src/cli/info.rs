@@ -35,7 +35,7 @@ pub(crate) fn info_dockerfile_path(scope: Scope, name: &str, has_custom_recipe: 
 
 /// The env-related variables a `run`/`serve` process sees, with the values it
 /// sees them as: host paths natively, in-container paths under a container.
-/// Mirrors the exports set by `native_run_env` and `run_with_config`; kept here
+/// Mirrors the exports set by `native_run_command` and `run_config`; kept here
 /// so `info` reflects what actually reaches the process.
 pub(crate) fn info_env_exports(
     scope: Scope,
@@ -44,7 +44,7 @@ pub(crate) fn info_env_exports(
     engine: Option<ContainerEngine>,
 ) -> Vec<(String, String)> {
     match engine {
-        // Native: native_run_env exports MORLOC_HOME, the managed-env trio,
+        // Native: native_run_command exports MORLOC_HOME, the managed-env trio,
         // MORLOC_STRICT_CONDA and (best-effort) MORLOC_PIXI. It does NOT export
         // MORLOC_STATE (the nexus defaults that to MORLOC_HOME internally), so it
         // is not listed here.

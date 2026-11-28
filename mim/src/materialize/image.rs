@@ -416,29 +416,7 @@ fn materialize_container_env(
             ));
         }
     }
-    let (bind_mounts, volumes) = base_mounts(&v_data_dir);
-    let cfg = crate::container::RunConfig {
-        image: image.to_string(),
-        bind_mounts,
-        volumes,
-        ports: Vec::new(),
-        publish_host: None,
-        network: None,
-        env: paths::oci_base_env(paths::CONTAINER_MORLOC_HOME),
-        secret_env: Vec::new(),
-        read_only: false,
-        interactive: false,
-        remove_after: true,
-        name: None,
-        shm_size: None,
-        command: Some(vec!["bash".to_string(), "-c".to_string(), script]),
-        work_dir: Some(paths::CONTAINER_PIXI_DIR.to_string()),
-        selinux_suffix: volume_suffix(detect_selinux()).to_string(),
-        label_disable: false,
-        hardened: false,
-        extra_flags: Vec::new(),
-        platform: target.platform(),
-    };
+    let cfg = materialize_config(target, image, &v_data_dir, script, volume_suffix(detect_selinux()));
     let (status, _out, stderr) = crate::container::container_run(engine, &cfg)?;
     if !status.success() {
         let what = if build_runtime { "pixi install + morloc init" } else { "pixi install" };
@@ -456,6 +434,40 @@ fn materialize_container_env(
         retire_host_prefix(&pixi_dir)?;
     }
     Ok(())
+}
+
+/// The container that solves an environment's prefix and, for a release
+/// environment, builds its runtime with `script`.
+fn materialize_config(
+    target: arch::ContainerTarget,
+    image: &str,
+    v_data_dir: &str,
+    script: String,
+    selinux_suffix: &str,
+) -> crate::container::RunConfig {
+    let (bind_mounts, volumes) = base_mounts(v_data_dir);
+    crate::container::RunConfig {
+        image: image.to_string(),
+        bind_mounts,
+        volumes,
+        ports: Vec::new(),
+        publish_host: None,
+        network: None,
+        env: paths::oci_base_env(paths::CONTAINER_MORLOC_HOME),
+        secret_env: Vec::new(),
+        read_only: false,
+        interactive: false,
+        remove_after: true,
+        name: None,
+        shm_size: None,
+        command: Some(vec!["bash".to_string(), "-c".to_string(), script]),
+        work_dir: Some(paths::CONTAINER_PIXI_DIR.to_string()),
+        selinux_suffix: selinux_suffix.to_string(),
+        label_disable: false,
+        hardened: false,
+        extra_flags: Vec::new(),
+        platform: target.platform(),
+    }
 }
 
 /// First 16 hex chars of the SHA-256 of `data` -- a stable short digest.
@@ -708,6 +720,21 @@ fn lang_installs_key_fragment(langs: &[(String, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::argv_text;
+
+    /// The container that solves and builds an environment, per engine.
+    #[test]
+    fn materialize_launches_are_unchanged() {
+        let data = tempfile::tempdir().unwrap();
+        let d = data.path().to_string_lossy().to_string();
+        let mut out = String::new();
+        for engine in [ContainerEngine::Podman, ContainerEngine::Docker, ContainerEngine::Apptainer] {
+            let target = arch::ContainerTarget { engine, arch: arch::Arch::X86_64 };
+            let cfg = materialize_config(target, "img:1", &d, "set -e\necho build".to_string(), ":z");
+            out.push_str(&format!("== {}\n{}\n\n", engine.name(), argv_text(engine, &cfg, data.path())));
+        }
+        crate::testsupport::golden("launch/materialize.txt", &out);
+    }
 
     #[test]
     fn the_postinstall_step_refuses_a_case_folding_prefix_and_mirrors_the_records() {

@@ -1,0 +1,49 @@
+== run
+program morloc
+arg make
+arg x.loc
+cwd /home/u/proj
+env A=user
+env CC=/prefix/bin/cc
+env CONDA_PREFIX=/prefix
+env MORLOC_BIN=/prefix/bin/morloc
+env MORLOC_BUILD_HOOK=/opt/mim/mim
+env MORLOC_ENV=e
+env MORLOC_ENV_STORE=$DATA
+env MORLOC_HOME=$DATA
+env MORLOC_PIXI=/opt/pixi
+env MORLOC_STRICT_CONDA=1
+env PATH=/prefix/bin:/usr/bin
+
+== run in an FHS sandbox
+program /nix/fhs
+arg -c
+arg export PATH='/prefix/bin:/usr/bin' && cd '/home/u/proj' && exec 'morloc' 'make' 'x.loc'
+env A=user
+env CC=/prefix/bin/cc
+env CONDA_PREFIX=/prefix
+env MORLOC_BIN=/prefix/bin/morloc
+env MORLOC_BUILD_HOOK=/opt/mim/mim
+env MORLOC_ENV=e
+env MORLOC_ENV_STORE=$DATA
+env MORLOC_HOME=$DATA
+env MORLOC_PIXI=/opt/pixi
+env MORLOC_STRICT_CONDA=1
+env PATH=/prefix/bin:/usr/bin
+
+== shell (bash, no pixi)
+program /bin/bash
+arg --rcfile
+arg $DATA/.morloc-shellrc
+cwd /home/u/proj
+env A=activation
+env CC=/prefix/bin/cc
+env CONDA_PREFIX=/prefix
+env MORLOC_BIN=/prefix/bin/morloc
+env MORLOC_BUILD_HOOK=/opt/mim/mim
+env MORLOC_ENV=e
+env MORLOC_ENV_STORE=$DATA
+env MORLOC_HOME=$DATA
+env MORLOC_STRICT_CONDA=1
+env PATH=/prefix/bin:/usr/bin
+

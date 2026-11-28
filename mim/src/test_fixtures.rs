@@ -71,3 +71,66 @@ pub(crate) fn add_env(scope: Scope, name: &str) {
     );
     cfg::write_env_config(scope, name, &ec).unwrap();
 }
+
+/// A host command as text: its program, arguments, working directory and the
+/// variables mim sets on it, sorted, with `data` shown as `$DATA`. What the
+/// ambient scrub sets or removes on its own depends on the environment the
+/// tests run in, so it is left out.
+pub(crate) fn command_text(cmd: &std::process::Command, data: &std::path::Path) -> String {
+    let mut scrubbed = std::process::Command::new("x");
+    morloc_deps::ambient::scrub(&mut scrubbed);
+    let ambient: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> = scrubbed
+        .get_envs()
+        .map(|(k, v)| (k.to_os_string(), v.map(|v| v.to_os_string())))
+        .collect();
+    let d = data.to_string_lossy().to_string();
+    let show = |s: &std::ffi::OsStr| s.to_string_lossy().replace(&d, "$DATA");
+    let mut out = format!("program {}\n", show(cmd.get_program()));
+    for a in cmd.get_args() {
+        out.push_str(&format!("arg {}\n", show(a)));
+    }
+    if let Some(dir) = cmd.get_current_dir() {
+        out.push_str(&format!("cwd {}\n", show(dir.as_os_str())));
+    }
+    let mut set: Vec<(String, String)> = cmd
+        .get_envs()
+        .filter(|(k, v)| !ambient.iter().any(|(ak, av)| ak == k && av.as_deref() == *v))
+        .filter_map(|(k, v)| v.map(|v| (show(k), show(v))))
+        .collect();
+    set.sort();
+    for (k, v) in set {
+        out.push_str(&format!("env {k}={v}\n"));
+    }
+    out
+}
+
+/// A native environment's toolchain record whose activation sets the
+/// variables mim also sets, so a golden shows which one wins.
+pub(crate) fn native_runtime(fhs_wrapper: Option<&str>) -> NativeRuntime {
+    NativeRuntime {
+        activation_env: vec![
+            ("PATH".to_string(), "/prefix/bin:/usr/bin".to_string()),
+            ("CONDA_PREFIX".to_string(), "/prefix".to_string()),
+            ("CC".to_string(), "/prefix/bin/cc".to_string()),
+            ("MORLOC_HOME".to_string(), "/from/activation".to_string()),
+            ("A".to_string(), "activation".to_string()),
+        ],
+        manager_version: None,
+        morloc_bin: Some(std::path::PathBuf::from("/prefix/bin/morloc")),
+        fhs_wrapper: fhs_wrapper.map(str::to_string),
+        stale_capture: false,
+    }
+}
+
+/// A container launch as text, one argument per line, with the data dir and
+/// its prefix volume shown as `$DATA` and `$PREFIX_VOLUME`.
+pub(crate) fn argv_text(engine: ContainerEngine, cfg: &crate::container::RunConfig, data: &std::path::Path) -> String {
+    let d = data.to_string_lossy().to_string();
+    let volume = crate::paths::prefix_volume(data);
+    crate::container::build_run_args(engine, &[], cfg)
+        .iter()
+        .map(|a| a.replace(&volume, "$PREFIX_VOLUME").replace(&d, "$DATA"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+

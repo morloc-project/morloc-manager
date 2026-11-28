@@ -1,0 +1,106 @@
+== podman
+run
+--rm
+-i
+-w
+/env
+-v
+$DATA:/opt/morloc-state:z
+-v
+$DATA/pixi:/env:z
+-v
+$DATA/runtime:/opt/morloc:z
+-v
+$PREFIX_VOLUME:/env/.pixi
+-v
+morloc-pixi-cache:/opt/morloc-pixi-cache
+-e
+MORLOC_HOME=/opt/morloc
+-e
+MORLOC_STATE=/opt/morloc-state
+-e
+HOME=/home/morloc
+-e
+PATH=/opt/morloc/bin:/opt/morloc-runtime:/env/.pixi/envs/default/bin:/opt/.ghcup/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+-e
+PIXI_CACHE_DIR=/opt/morloc-pixi-cache
+-e
+LANG=C.UTF-8
+-e
+LC_ALL=C.UTF-8
+--platform
+linux/amd64
+img:1
+bash
+-c
+set -e
+echo build
+
+== docker
+run
+--rm
+-i
+-w
+/env
+-v
+$DATA:/opt/morloc-state:z
+-v
+$DATA/pixi:/env:z
+-v
+$DATA/runtime:/opt/morloc:z
+-v
+$PREFIX_VOLUME:/env/.pixi
+-v
+morloc-pixi-cache:/opt/morloc-pixi-cache
+-e
+MORLOC_HOME=/opt/morloc
+-e
+MORLOC_STATE=/opt/morloc-state
+-e
+HOME=/home/morloc
+-e
+PATH=/opt/morloc/bin:/opt/morloc-runtime:/env/.pixi/envs/default/bin:/opt/.ghcup/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+-e
+PIXI_CACHE_DIR=/opt/morloc-pixi-cache
+-e
+LANG=C.UTF-8
+-e
+LC_ALL=C.UTF-8
+--platform
+linux/amd64
+img:1
+bash
+-c
+set -e
+echo build
+
+== apptainer
+exec
+--pwd
+/env
+--bind
+$DATA:/opt/morloc-state
+--bind
+$DATA/pixi:/env
+--bind
+$DATA/runtime:/opt/morloc
+--env
+MORLOC_HOME=/opt/morloc
+--env
+MORLOC_STATE=/opt/morloc-state
+--env
+HOME=/home/morloc
+--env
+PATH=/opt/morloc/bin:/opt/morloc-runtime:/env/.pixi/envs/default/bin:/opt/.ghcup/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+--env
+PIXI_CACHE_DIR=/opt/morloc-pixi-cache
+--env
+LANG=C.UTF-8
+--env
+LC_ALL=C.UTF-8
+img:1
+bash
+-c
+set -e
+echo build
+

@@ -167,6 +167,50 @@ pub(crate) fn native_run_env(
 
     let data_dir = cfg::env_data_dir(env.scope, &env.name);
     ensure_env_ids(env.scope, &env.name, &data_dir);
+    let cwd = std::env::current_dir().unwrap_or_else(|_| data_dir.clone());
+    let shell_exe = if req.shell {
+        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+            eprintln!("Error: an interactive shell requires a terminal (TTY).");
+            eprintln!("If connecting over SSH, use: ssh -t <host> mim shell");
+            std::process::exit(1);
+        }
+        Some(std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string()))
+    } else {
+        None
+    };
+    let hook = provision::mim_agent_for_host(env.scope)?;
+    // The pixi binary, so the in-env agent re-solves without rediscovering it.
+    // Best-effort: pixi was already provisioned at materialize.
+    let pixi = provision::provision_pixi(&provision::Trust::for_env(env.scope, &env.name), env.scope).ok();
+    let mut cmd = native_run_command(
+        &env.name, &data_dir, &runtime, shell_exe.as_deref(), &req.args, &req.user_env, &cwd, &hook,
+        pixi.as_deref(),
+    )?;
+
+    let status = cmd.status().map_err(|e| {
+        ManagerError::EnvError(format!("failed to launch command on host: {e}"))
+    })?;
+    if status.success() {
+        Ok(())
+    } else {
+        std::process::exit(command_exit_code(status));
+    }
+}
+
+/// The host command a native `run` or `shell` launches: the program (or the
+/// shell, with its prompt wiring) under the environment's activation.
+#[allow(clippy::too_many_arguments)]
+fn native_run_command(
+    env_name: &str,
+    data_dir: &std::path::Path,
+    runtime: &NativeRuntime,
+    shell_exe: Option<&str>,
+    args: &[String],
+    user_env: &[(String, String)],
+    cwd: &std::path::Path,
+    hook: &std::path::Path,
+    pixi: Option<&std::path::Path>,
+) -> Result<Command> {
     let mh = data_dir.to_string_lossy().to_string();
 
     // On NixOS every conda/glibc binary runs inside the env's FHS sandbox; the
@@ -176,35 +220,27 @@ pub(crate) fn native_run_env(
     // packets resolve identically inside the sandbox (the host fs is bound there).
     let fhs_w = runtime.fhs_wrapper.as_deref();
     let fhs_path = activation_path(&runtime.activation_env);
-    let cwd = std::env::current_dir().unwrap_or_else(|_| data_dir.clone());
 
-    let mut cmd = if req.shell {
-        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-            eprintln!("Error: an interactive shell requires a terminal (TTY).");
-            eprintln!("If connecting over SSH, use: ssh -t <host> mim shell");
-            std::process::exit(1);
-        }
-        let shell_exe = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
+    let mut cmd = if let Some(shell_exe) = shell_exe {
         // Tag the prompt with the env name so it is clear the shell runs inside
         // the environment. The wiring is per-shell (bash `--rcfile`, zsh
         // `ZDOTDIR`); each wrapper sources the user's real init, so nothing on
         // disk is touched. Other shells launch untagged.
-        let (shell_args, shell_env) = shell_prompt_setup(&shell_exe, &data_dir, &env.name);
+        let (shell_args, shell_env) = shell_prompt_setup(shell_exe, data_dir, env_name);
         let args: Vec<std::ffi::OsString> =
             shell_args.iter().map(|s| std::ffi::OsString::from(s)).collect();
-        let mut c = native_command(fhs_w, std::path::Path::new(&shell_exe), &args, &cwd, fhs_path);
+        let mut c = native_command(fhs_w, std::path::Path::new(shell_exe), &args, cwd, fhs_path);
         for (k, v) in &shell_env {
             c.env(k, v);
         }
         c
     } else {
-        let (program, rest) = req
-            .args
+        let (program, rest) = args
             .split_first()
             .ok_or(ManagerError::NoCommand)?;
         let rest_os: Vec<std::ffi::OsString> =
             rest.iter().map(std::ffi::OsString::from).collect();
-        native_command(fhs_w, std::path::Path::new(program), &rest_os, &cwd, fhs_path)
+        native_command(fhs_w, std::path::Path::new(program), &rest_os, cwd, fhs_path)
     };
 
     // Inherited environ + captured toolchain activation + MORLOC_HOME, then the
@@ -217,34 +253,23 @@ pub(crate) fn native_run_env(
     // bare host `morloc make` never triggers a sync. The build hook is mim itself
     // (`mim sync ...`); natively that is the running executable, so the agent is
     // coherent with the manager by construction. MORLOC_BIN is this env's compiler.
-    let hook = provision::mim_agent_for_host(env.scope)?;
     let morloc_bin = runtime
         .morloc_bin
         .clone()
         .unwrap_or_else(|| std::path::PathBuf::from("morloc"));
-    for (k, v) in managed_env_vars(&env.name, &data_dir, &morloc_bin, &hook) {
+    for (k, v) in managed_env_vars(env_name, data_dir, &morloc_bin, hook) {
         cmd.env(k, v);
     }
     // RUN-6: a `morloc init` run inside the environment holds its tools to the
     // environment's prefix, as the one mim runs at materialize does.
     cmd.env(envagent::ENV_STRICT_CONDA, "1");
-    // The pixi binary, so the in-env agent re-solves without rediscovering it.
-    // Best-effort: pixi was already provisioned at materialize.
-    if let Ok(pixi) = provision::provision_pixi(&provision::Trust::for_env(env.scope, &env.name), env.scope) {
+    if let Some(pixi) = pixi {
         cmd.env("MORLOC_PIXI", pixi);
     }
-    for (k, v) in &req.user_env {
+    for (k, v) in user_env {
         cmd.env(k, v);
     }
-
-    let status = cmd.status().map_err(|e| {
-        ManagerError::EnvError(format!("failed to launch command on host: {e}"))
-    })?;
-    if status.success() {
-        Ok(())
-    } else {
-        std::process::exit(command_exit_code(status));
-    }
+    Ok(cmd)
 }
 
 /// Native-backend serve launch (behind `NativeRunner::serve`). Spawns the
@@ -414,6 +439,30 @@ fn native_router_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// RUN-1, RUN-6: the host command a native `run` and `shell` launch. The
+    /// activation, mim and the user all set `A`/`MORLOC_HOME`, so the golden
+    /// pins which wins.
+    #[test]
+    fn native_run_launches_are_unchanged() {
+        use crate::test_fixtures::{command_text, native_runtime};
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        let data = tempfile::tempdir().unwrap();
+        let cwd = std::path::Path::new("/home/u/proj");
+        let hook = std::path::Path::new("/opt/mim/mim");
+        let pixi = std::path::Path::new("/opt/pixi");
+        let user = vec![("A".to_string(), "user".to_string())];
+        let make: Vec<String> = ["morloc", "make", "x.loc"].iter().map(|s| s.to_string()).collect();
+        let mut out = String::new();
+        for (title, rt) in [("run", native_runtime(None)), ("run in an FHS sandbox", native_runtime(Some("/nix/fhs")))] {
+            let cmd = native_run_command("e", data.path(), &rt, None, &make, &user, cwd, hook, Some(pixi)).unwrap();
+            out.push_str(&format!("== {title}\n{}\n", command_text(&cmd, data.path())));
+        }
+        let cmd = native_run_command("e", data.path(), &native_runtime(None), Some("/bin/bash"), &[], &[], cwd, hook, None)
+            .unwrap();
+        out.push_str(&format!("== shell (bash, no pixi)\n{}\n", command_text(&cmd, data.path())));
+        crate::testsupport::golden("launch/native-run.txt", &out);
+    }
     use crate::paths;
     use crate::paths::base_mounts;
 

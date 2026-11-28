@@ -1,0 +1,9 @@
+program morloc
+arg envspec
+arg x.loc
+cwd /home/u/proj
+env A=activation
+env CC=/prefix/bin/cc
+env CONDA_PREFIX=/prefix
+env MORLOC_HOME=$DATA
+env PATH=/prefix/bin:/usr/bin

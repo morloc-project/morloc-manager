@@ -59,11 +59,7 @@ fn native_bindings_check(
     activation: &[(String, String)],
     fhs_wrapper: Option<&str>,
 ) -> Result<String> {
-    let args: Vec<std::ffi::OsString> = vec!["init".into(), "--check".into()];
-    let mut cmd = native_command(fhs_wrapper, morloc_bin, &args, env_dir, activation_path(activation));
-    apply_activation(&mut cmd, activation);
-    cmd.env("MORLOC_HOME", env_dir);
-    let out = cmd
+    let out = native_bindings_check_command(morloc_bin, env_dir, activation, fhs_wrapper)
         .output()
         .map_err(|e| ManagerError::EnvError(format!("could not run morloc init --check: {e}")))?;
     if !out.status.success() {
@@ -73,6 +69,19 @@ fn native_bindings_check(
         )));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn native_bindings_check_command(
+    morloc_bin: &std::path::Path,
+    env_dir: &std::path::Path,
+    activation: &[(String, String)],
+    fhs_wrapper: Option<&str>,
+) -> Command {
+    let args: Vec<std::ffi::OsString> = vec!["init".into(), "--check".into()];
+    let mut cmd = native_command(fhs_wrapper, morloc_bin, &args, env_dir, activation_path(activation));
+    apply_activation(&mut cmd, activation);
+    cmd.env("MORLOC_HOME", env_dir);
+    cmd
 }
 
 fn native_init_command(
@@ -302,6 +311,24 @@ fn prepend_to_path(activation: &mut Vec<(String, String)>, dirs: &[std::path::Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// PROV-5, IFC-10: the host commands that build a native environment's
+    /// runtime and ask whether its bindings are current.
+    #[test]
+    fn native_build_launches_are_unchanged() {
+        use crate::test_fixtures::{command_text, native_runtime};
+        let data = tempfile::tempdir().unwrap();
+        let rt = native_runtime(None);
+        let bin = std::path::Path::new("/prefix/bin/morloc");
+        let runtime_dir = data.path().join("runtimes/0.1.0");
+        let mut out = String::new();
+        for verbose in [false, true] {
+            let cmd = native_init_command(bin, data.path(), &runtime_dir, &rt.activation_env, None, verbose);
+            out.push_str(&format!("== init (verbose {verbose})\n{}\n", command_text(&cmd, data.path())));
+        }
+        let cmd = native_bindings_check_command(bin, data.path(), &rt.activation_env, Some("/nix/fhs"));
+        out.push_str(&format!("== bindings check in an FHS sandbox\n{}\n", command_text(&cmd, data.path())));
+        crate::testsupport::golden("launch/native-build.txt", &out);
+    }
 
     /// PROV-5: the native `morloc init` is told not to link binaries into the
     /// user's own bin directory (the compiler's default when unset).

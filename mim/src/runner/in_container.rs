@@ -212,7 +212,8 @@ pub(crate) fn container_serve(
     })
 }
 
-pub(crate) fn run_with_config(
+#[allow(clippy::too_many_arguments)]
+fn run_with_config(
     engine: ContainerEngine,
     verbose: bool,
     env_name: &str,
@@ -240,7 +241,46 @@ pub(crate) fn run_with_config(
             std::process::exit(1);
         }
     }
+    let cfg = run_config(
+        engine, env_name, image, v_data_dir, home, cwd, suffix, label_disable, shell, args, is_init,
+        shm_size, extra_flags, user_env, bridge_socket, is_dev, mount_home, platform,
+    )?;
+    let status = container_run_passthrough(engine, verbose, shell, &cfg)?;
+    if status.success() {
+        return Ok(());
+    }
+    match container_command_status(engine, status) {
+        Some(code) => std::process::exit(code),
+        None => Err(ManagerError::EngineError {
+            engine,
+            code: engine_failure_status(engine),
+            stderr: "Container engine error".to_string(),
+        }),
+    }
+}
 
+/// The container a `run`, `shell` or in-environment `morloc init` launches.
+#[allow(clippy::too_many_arguments)]
+fn run_config(
+    engine: ContainerEngine,
+    env_name: &str,
+    image: &str,
+    v_data_dir: &str,
+    home: &str,
+    cwd: &str,
+    suffix: &str,
+    label_disable: bool,
+    shell: bool,
+    args: &[String],
+    is_init: bool,
+    shm_size: &str,
+    extra_flags: &[String],
+    user_env: &[(String, String)],
+    bridge_socket: Option<&std::path::Path>,
+    is_dev: bool,
+    mount_home: Option<&str>,
+    platform: Option<arch::Arch>,
+) -> Result<RunConfig> {
     require_materialized(v_data_dir, is_init || is_dev)?;
 
     let mh = paths::CONTAINER_MORLOC_HOME;
@@ -396,19 +436,7 @@ pub(crate) fn run_with_config(
         platform,
         ..RunConfig::new(image)
     };
-
-    let status = container_run_passthrough(engine, verbose, shell, &cfg)?;
-    if status.success() {
-        return Ok(());
-    }
-    match container_command_status(engine, status) {
-        Some(code) => std::process::exit(code),
-        None => Err(ManagerError::EngineError {
-            engine,
-            code: engine_failure_status(engine),
-            stderr: "Container engine error".to_string(),
-        }),
-    }
+    Ok(cfg)
 }
 
 fn normalize_trailing(p: &str) -> String {
@@ -478,7 +506,7 @@ fn check_work_dir(cwd: &std::path::Path) -> Result<()> {
 /// Path under the user's home that mim exports as
 /// `MORLOC_BIN_LINK_DIR` to the in-container `morloc init`. The Haskell side
 /// (SystemConfig.hs) symlinks newly installed nexus/manager binaries here so
-/// they end up on PATH (see the comment in `run_with_config`). Kept as a
+/// they end up on PATH (see the comment in `run_config`). Kept as a
 /// relative path because the absolute form depends on the in-container $HOME,
 /// which mim computes per-invocation.
 const MORLOC_BIN_LINK_REL: &str = ".local/share/morloc/bin";
@@ -486,6 +514,92 @@ const MORLOC_BIN_LINK_REL: &str = ".local/share/morloc/bin";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A data dir that passes `require_materialized`.
+    fn materialized_data_dir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let mirror = dir.path().join("pixi").join(morloc_deps::abi::CONDA_META_MIRROR);
+        std::fs::create_dir_all(&mirror).unwrap();
+        std::fs::write(mirror.join("x"), "").unwrap();
+        std::fs::create_dir_all(dir.path().join("runtime/bin")).unwrap();
+        std::fs::write(dir.path().join("runtime/bin/x"), "").unwrap();
+        dir
+    }
+
+    /// RUN-1: the container each kind of `run` launches, per engine, as argv.
+    /// The same variable is set by the user and by the flags, so the golden
+    /// also pins which wins.
+    #[test]
+    fn run_launches_are_unchanged() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        let data = materialized_data_dir();
+        let d = data.path().to_string_lossy().to_string();
+        let volume = paths::prefix_volume(data.path());
+        let user = vec![("A".to_string(), "user".to_string())];
+        let flags: Vec<String> = ["-e", "A=flag", "--gpus=all"].iter().map(|s| s.to_string()).collect();
+        let make: Vec<String> = ["morloc", "make", "x.loc"].iter().map(|s| s.to_string()).collect();
+        let init: Vec<String> = ["morloc", "init", "-f"].iter().map(|s| s.to_string()).collect();
+        let bridge = std::path::PathBuf::from("/run/user/1/mim-bridge.sock");
+        let mounted_home = format!("{d}/mounted-home");
+        std::fs::create_dir_all(&mounted_home).unwrap();
+        let mut out = String::new();
+        let mut case = |title: &str, engine: ContainerEngine, cfg: RunConfig| {
+            out.push_str(&format!("== {title} ({})\n", engine.name()));
+            for a in crate::container::build_run_args(engine, &[], &cfg) {
+                out.push_str(&a.replace(&volume, "$PREFIX_VOLUME").replace(&d, "$DATA"));
+                out.push('\n');
+            }
+            out.push('\n');
+        };
+        for engine in [ContainerEngine::Podman, ContainerEngine::Docker, ContainerEngine::Apptainer] {
+            let cfg = run_config(
+                engine, "e", "img:1", &d, "/home/u", "/home/u/proj", "", false, false, &make, false,
+                "2g", &flags, &user, None, false, None, None,
+            )
+            .unwrap();
+            case("run", engine, cfg);
+        }
+        let shell = run_config(
+            ContainerEngine::Podman, "e", "img:1", &d, "/home/u", "/home/u/proj", "", false, true, &[],
+            false, "2g", &[], &[], None, false, None, None,
+        )
+        .unwrap();
+        case("shell", ContainerEngine::Podman, shell);
+        let init_cfg = run_config(
+            ContainerEngine::Podman, "e", "img:1", &d, "/home/u", "/home/u/proj", "", false, false, &init,
+            true, "2g", &[], &[], None, false, None, None,
+        )
+        .unwrap();
+        case("init", ContainerEngine::Podman, init_cfg);
+        let dev = run_config(
+            ContainerEngine::Podman, "e", "img:1", &d, "/home/u", "/home/u/proj", "", false, false, &make,
+            false, "2g", &[], &user, Some(&bridge), true, Some(&mounted_home), Some(arch::Arch::Arm64),
+        )
+        .unwrap();
+        case("dev, bridge, mounted home, platform", ContainerEngine::Podman, dev);
+        let docker_platform = run_config(
+            ContainerEngine::Docker, "e", "img:1", &d, "/home/u", "/home/u/proj", "", false, false, &make,
+            false, "2g", &flags, &[], None, false, None, Some(arch::Arch::X86_64),
+        )
+        .unwrap();
+        case("platform", ContainerEngine::Docker, docker_platform);
+        let bare = run_config(
+            ContainerEngine::Apptainer, "e", "img.sif", &d, "/home/u", "/home/u/proj", "", false, false, &[],
+            false, "2g", &[], &[], None, false, None, None,
+        )
+        .unwrap();
+        case("no command", ContainerEngine::Apptainer, bare);
+        for (label_disable, title) in [(false, "selinux relabel"), (true, "selinux labels disabled")] {
+            let cfg = run_config(
+                ContainerEngine::Podman, "e", "img:1", &d, "/home/u", "/home/u/proj", ":z", label_disable,
+                false, &make, false, "2g", &[], &[], None, false, None, None,
+            )
+            .unwrap();
+            case(title, ContainerEngine::Podman, cfg);
+        }
+        crate::testsupport::golden("launch/run.txt", &out);
+    }
     use crate::test_fixtures::ScopeFixture;
     use crate::test_fixtures::running_as_root;
 

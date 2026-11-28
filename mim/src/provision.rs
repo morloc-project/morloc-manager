@@ -1482,7 +1482,7 @@ mod tests {
     #[test]
     fn runtimes_dir_is_keyed_on_version_and_triple() {
         let d = runtimes_dir(Scope::Local, "0.98.3", "linux-x86_64");
-        assert!(d.ends_with("morloc/runtimes/0.98.3/linux-x86_64"));
+        assert_eq!(d, crate::config::data_dir(Scope::Local).join("runtimes/0.98.3/linux-x86_64"));
         // Two triples of one version never share a compiler binary.
         assert_ne!(d, runtimes_dir(Scope::Local, "0.98.3", "linux-arm64"));
     }

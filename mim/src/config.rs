@@ -137,9 +137,13 @@ pub mod test_roots {
         ROOT.with(|r| *r.borrow_mut() = Some(base.to_path_buf()));
     }
 
+    /// The scope root of a test: under its own `set` base, else under a
+    /// directory that does not exist, so a test that forgot to set one fails
+    /// rather than reading or writing the user's own trees.
     pub(super) fn get(scope: Scope, kind: &str) -> Option<PathBuf> {
         let tag = match scope { Scope::Local => "local", Scope::System => "system" };
-        ROOT.with(|r| r.borrow().as_ref().map(|b| b.join(tag).join(kind)))
+        let base = ROOT.with(|r| r.borrow().clone()).unwrap_or_else(|| PathBuf::from("/nonexistent/mim-test-roots"));
+        Some(base.join(tag).join(kind))
     }
 }
 

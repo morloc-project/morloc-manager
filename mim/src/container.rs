@@ -700,7 +700,7 @@ fn push_platform(args: &mut Vec<String>, platform: Option<crate::arch::Arch>) {
 ///
 /// Subcommand selection:
 /// * `interactive=true` + cmd=Some(["/bin/bash"]) => `shell` (matches the
-///   interactive `shell` UX in run_with_config).
+///   interactive `shell` UX in run_config).
 /// * cmd=Some(other) => `exec` (run the command directly, bypassing any
 ///   runscript).
 /// * cmd=None => `run` (invoke the image's runscript).
