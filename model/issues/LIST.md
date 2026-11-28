@@ -362,3 +362,10 @@ link to `/var/home` (Silverblue, CoreOS) a run or capture from home gets
 says an unsafe directory is mounted unlabelled where the code refuses all
 but the home. Read.
 
+### F139 A script-provisioned language is refused only after provisioning
+`mim new --lang futhark` on apptainer (or native) writes config.json and
+the creation marker and provisions the runtime before `requirements.rs`
+refuses the language: which languages install by script is known only from
+the runtime's lang-support table. With `--no-init` the refusal never runs.
+Read.
+

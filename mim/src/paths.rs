@@ -8,11 +8,11 @@ use sha2::Digest;
 use crate::error::{ManagerError, Result};
 use crate::types::ContainerEngine;
 use crate::types::Scope;
-use crate::refusal::mount_home_not_supported;
 use crate::selinux::volume_suffix;
 use crate::selinux::detect_selinux;
 use crate::selinux;
 use crate::config as cfg;
+use crate::refusal::{refuse, Setting, Substrate};
 
 
 // Per-env host-side subdir names shared between the sites that create and
@@ -300,9 +300,7 @@ pub(crate) fn resolve_mount_home(
     scope: Scope,
     data_dir: &std::path::Path,
 ) -> Result<String> {
-    if !matches!(engine, Some(e) if e.is_oci()) {
-        return Err(mount_home_not_supported());
-    }
+    refuse(engine.map_or(Substrate::Native, Substrate::of_engine), Setting::MountHome)?;
     // An empty path names no directory. `create_dir_all("")` succeeds without
     // creating anything, so without this the caller would be told the empty
     // string is not a directory, having just been told it was created.

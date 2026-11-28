@@ -27,13 +27,13 @@ use crate::envagent;
 use crate::selinux::volume_suffix;
 use crate::selinux::detect_selinux;
 use crate::requirements::script_provisioned_langs;
-use crate::requirements::reject_script_langs_off_oci;
 use crate::requirements::build_env_requirements;
 use crate::paths::DEV_BIN_SUBDIR;
 use crate::materialize::store::dev_store_extras;
 use crate::pixi;
 use crate::envstore;
 use crate::envspec;
+use crate::refusal::{refuse, Setting, Substrate};
 
 /// A cheap identity for the provisioned compiler: its size + mtime, after
 /// following the dev symlink to the real build. A `stack install` rebuild changes
@@ -507,7 +507,7 @@ pub(crate) fn build_dev_container_image(
     // Script-provisioned languages (futhark) install via a container script at image
     // build. A dev env is docker/podman-only, so this gate is defensive.
     let script_langs = script_provisioned_langs(lang_pins, &support);
-    reject_script_langs_off_oci(&script_langs, Some(engine))?;
+    refuse(Substrate::of_engine(engine), Setting::ScriptLangs(&script_langs))?;
     let install_names: Vec<String> = script_langs.iter().map(|(l, _)| l.clone()).collect();
 
     // The host renders + locks the pixi manifest before the container exists, so

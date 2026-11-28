@@ -58,11 +58,6 @@ use crate::materialize::{
 };
 use crate::paths::resolve_mount_home;
 use crate::provision::{current_version_tag, require_current_version};
-use crate::refusal::{
-    base_not_supported, dev_is_local_scope_only, dev_requires_oci, dotfiles_not_supported,
-    engine_arg_not_supported, flagfile_not_supported, mount_home_not_supported,
-    shm_size_not_supported, system_package_not_supported,
-};
 use crate::requirements::parse_lang_pins;
 use crate::runner::exec_in_env;
 use crate::runner::capture::capture_envspec;
@@ -79,6 +74,7 @@ use crate::serve::state::{
     env_serve_probe, find_running_serve_container, recorded_running_serves, require_not_serving, stop_by_handle, stop_serve,
 };
 use crate::types::{*};
+use crate::refusal::{self, dev_is_local_scope_only, refuse, Requested, Setting, Substrate};
 
 // ======================================================================
 // CLI types
@@ -1348,24 +1344,22 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 }
                 return match plan.backend {
                     Backend::Native => {
-                        if base.is_some() {
-                            return Err(base_not_supported());
-                        }
-                        if arch.is_some() {
-                            return Err(arch::arch_not_supported());
-                        }
-                        if plan.mount_home.is_some() {
-                            return Err(mount_home_not_supported());
-                        }
-                        if shm_size.is_some() {
-                            return Err(shm_size_not_supported());
-                        }
-                        if !engine_arg.is_empty() {
-                            return Err(engine_arg_not_supported());
-                        }
-                        if flagfile.is_some() {
-                            return Err(flagfile_not_supported());
-                        }
+                        refusal::check(
+                            Substrate::Native,
+                            &Requested {
+                                system_packages: !plan.system_packages.is_empty(),
+                                dotfiles: plan.dotfiles.is_some(),
+                                mount_home: plan.mount_home.is_some(),
+                                shm_size: shm_size.is_some(),
+                                base: base.is_some(),
+                                arch: arch.is_some(),
+                                engine_args: !engine_arg.is_empty(),
+                                flagfile: flagfile.is_some(),
+                                slurm_bridge: false,
+                                dev: false,
+                                script_langs: &[],
+                            },
+                        )?;
                         native_new(
                             plan.scope, Some(plan.name), plan.lang, plan.conda_packages,
                             plan.requested_version, None, plan.cert_bundle, no_init, plan.make_default, verbose,
@@ -1414,7 +1408,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             // and force the container path (never native).
             if dev.is_some() {
                 if matches!(engine, Some(EngineArg::None)) {
-                    return Err(dev_requires_oci());
+                    refuse(Substrate::Native, Setting::Dev)?;
                 }
                 if system {
                     return Err(dev_is_local_scope_only());
@@ -1444,30 +1438,22 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                     },
                 };
             if go_native {
-                if !system_package.is_empty() {
-                    return Err(system_package_not_supported());
-                }
-                if dotfiles.is_some() {
-                    return Err(dotfiles_not_supported());
-                }
-                if mount_home.is_some() {
-                    return Err(mount_home_not_supported());
-                }
-                if shm_size.is_some() {
-                    return Err(shm_size_not_supported());
-                }
-                if base.is_some() {
-                    return Err(base_not_supported());
-                }
-                if arch.is_some() {
-                    return Err(arch::arch_not_supported());
-                }
-                if !engine_arg.is_empty() {
-                    return Err(engine_arg_not_supported());
-                }
-                if flagfile.is_some() {
-                    return Err(flagfile_not_supported());
-                }
+                refusal::check(
+                    Substrate::Native,
+                    &Requested {
+                        system_packages: !system_package.is_empty(),
+                        dotfiles: dotfiles.is_some(),
+                        mount_home: mount_home.is_some(),
+                        shm_size: shm_size.is_some(),
+                        base: base.is_some(),
+                        arch: arch.is_some(),
+                        engine_args: !engine_arg.is_empty(),
+                        flagfile: flagfile.is_some(),
+                        slurm_bridge: false,
+                        dev: false,
+                        script_langs: &[],
+                    },
+                )?;
                 return native_new(scope, name, lang, conda_package, morloc_version, local_runtime, cert_bundle, no_init, set_default, verbose, &snapshots);
             }
 
@@ -1515,6 +1501,27 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 }
             };
 
+            // What the request asks of the engine is checked before anything is
+            // written; only script-provisioned languages wait for the runtime's
+            // lang-support table (F139).
+            refusal::check(
+                Substrate::of_engine(resolved_engine),
+                &Requested {
+                    system_packages: !system_package.is_empty(),
+                    dotfiles: dotfiles.is_some(),
+                    mount_home: mount_home.is_some(),
+                    shm_size: shm_size.is_some(),
+                    base: base.is_some(),
+                    arch: arch.is_some(),
+                    engine_args: !engine_arg.is_empty(),
+                    flagfile: flagfile.is_some(),
+                    slurm_bridge: false,
+                    dev: dev.is_some(),
+                    script_langs: &[],
+                },
+            )?;
+            let target = arch::ContainerTarget::new(resolved_engine, arch)?;
+
             // Ensure config exists (write default if first run)
             if cfg::read_active_config().is_none() {
                 let cfg_path = cfg::config_path(scope);
@@ -1530,7 +1537,6 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             // packages) is shared.
             // The chosen container base image (default heavy/ubuntu).
             let base_image = base.unwrap_or_default().image().to_string();
-            let target = arch::ContainerTarget::new(resolved_engine, arch)?;
             if let Some(src) = dev {
                 return container_new_dev(
                     scope, target, name, src, lang, system_package, conda_package,
@@ -2390,8 +2396,8 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
         // changes (packages/dotfiles/default) are `modify`, not `update`.
         Cmd::Update { env, morloc_version, latest, reinit, ignore_module_compat, engine_arg } => {
             let (env_name, env_scope, ec) = resolve_env_or_default(env)?;
-            if !engine_arg.is_empty() && ec.backend.is_native() {
-                return Err(engine_arg_not_supported());
+            if !engine_arg.is_empty() {
+                refuse(Substrate::of(ec.backend), Setting::EngineArgs)?;
             }
             if env_scope == Scope::System {
                 check_system_write_access()?;
@@ -2564,32 +2570,17 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             }
             // Only apt packages are container-only; conda packages land in the
             // pixi solve, which the native backend has too.
-            if touches_apt && ec.backend.is_native() {
-                // Rejected in both directions: a native env's apt list is always
-                // empty, so clearing it would buy a guaranteed no-op at the price
-                // of a full rebuild.
-                let flag = if no_system_packages_file {
-                    "--no-system-packages-file"
-                } else {
-                    "--system-packages-file"
-                };
-                return Err(ManagerError::EnvError(format!(
-                    "{flag} applies only to container backends; the native backend has \
-                     no image to bake packages into. Use --conda-packages-file for \
-                     utilities on conda-forge."
-                )));
+            // Rejected in both directions: clearing a setting the backend
+            // cannot hold would buy a guaranteed no-op at the price of a rebuild.
+            let substrate = Substrate::of(ec.backend);
+            if touches_apt {
+                refuse(substrate, Setting::SystemPackages)?;
             }
-            if base.is_some() && ec.backend.is_native() {
-                return Err(base_not_supported());
+            if base.is_some() {
+                refuse(substrate, Setting::Base)?;
             }
-            if (dotfiles.is_some() || no_dotfiles)
-                && !ec.backend.container_engine().is_some_and(|e| e.is_oci())
-            {
-                // Same rule as `new`: dotfiles land in a docker/podman env home;
-                // native runs against your real home and apptainer mounts host $HOME.
-                // Removal is gated identically -- there is no such home to take
-                // files back out of.
-                return Err(dotfiles_not_supported());
+            if dotfiles.is_some() || no_dotfiles {
+                refuse(substrate, Setting::Dotfiles)?;
             }
             // `--no-mount-home` clears the mount and returns the env to its own
             // home; a value is a path, resolved (and created) before any side
@@ -2598,9 +2589,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             // name someone could legitimately choose.
             let mount_home_change: Option<Option<String>> = match &mount_home {
                 None if no_mount_home => {
-                    if !ec.backend.container_engine().is_some_and(|e| e.is_oci()) {
-                        return Err(mount_home_not_supported());
-                    }
+                    refuse(substrate, Setting::MountHome)?;
                     Some(None)
                 }
                 None => None,
@@ -2613,11 +2602,11 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                     &cfg::env_data_dir(env_scope, new_name.as_deref().unwrap_or(&env_name)),
                 )?)),
             };
-            if shm_size_change.is_some() && !ec.backend.container_engine().is_some_and(|e| e.is_oci()) {
-                return Err(shm_size_not_supported());
+            if shm_size_change.is_some() {
+                refuse(substrate, Setting::ShmSize)?;
             }
-            if touches_flags && ec.backend.is_native() {
-                return Err(flagfile_not_supported());
+            if touches_flags {
+                refuse(substrate, Setting::Flagfile)?;
             }
             // A dotfiles copy into a mounted host home would overwrite the user's
             // own files there (their real ~/.bashrc, if they mounted a real home),
@@ -4332,6 +4321,34 @@ mod tests {
     fn dispatch_args(args: &[&str]) -> Result<()> {
         let cli = Cli::try_parse_from(args).unwrap();
         dispatch(false, false, cli.command.unwrap())
+    }
+
+    /// A dev environment needs docker or podman; asked for one on another
+    /// engine, `new` refuses before it writes anything.
+    #[test]
+    fn a_dev_environment_on_apptainer_is_refused_before_anything_is_written() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        let src = tempfile::tempdir().unwrap();
+        let src = src.path().to_string_lossy().to_string();
+        let err = dispatch_args(&["mim", "new", "d", "--dev", &src, "--engine", "apptainer"]).unwrap_err();
+        assert!(err.to_string().contains("--dev requires a docker or podman backend"), "{err}");
+        assert!(!cfg::config_path(Scope::Local).exists(), "the default config was written");
+        assert!(!cfg::env_config_dir(Scope::Local, "d").exists());
+    }
+
+    /// A setting the engine cannot carry is refused before `new` writes
+    /// anything, not after it has begun creating the environment.
+    #[test]
+    fn a_setting_apptainer_cannot_carry_is_refused_before_anything_is_written() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().to_string_lossy().to_string();
+        let err = dispatch_args(&["mim", "new", "a", "--engine", "apptainer", "--mount-home", &home]).unwrap_err();
+        assert!(err.to_string().contains("--mount-home applies only to docker/podman"), "{err}");
+        assert!(!cfg::config_path(Scope::Local).exists(), "the default config was written");
+        assert!(!cfg::env_config_dir(Scope::Local, "a").exists());
     }
 
     /// Every command that changes an environment refuses a system one the

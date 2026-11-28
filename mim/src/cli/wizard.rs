@@ -16,12 +16,9 @@ use crate::environment::{
 use crate::error::{ManagerError, Result};
 use crate::inputs::read_package_file;
 use crate::paths::{absolutize, expand_tilde};
-use crate::refusal::{
-    dev_is_local_scope_only, dev_requires_oci, dotfiles_not_supported, mount_home_not_supported,
-    system_package_not_supported,
-};
 use crate::runtime_source::resolve_dev_source;
 use crate::types::{*};
+use crate::refusal::{dev_is_local_scope_only, refuse, supports, supports_script_langs, Setting, Substrate};
 
 /// The terminal width for wrapping echoed lists: `$COLUMNS` when a shell exports
 /// it, else 80. Kept dependency-free (no terminal-size crate).
@@ -129,9 +126,9 @@ fn interactive_choose_version(current: Option<&str>, cert_bundle: Option<&str>) 
 /// which need a container image build and so are offered only on an OCI backend.
 /// Derived from `layout` so the picker cannot drift from what the toolchain
 /// supports.
-fn language_shortnames(is_oci: bool) -> Vec<&'static str> {
+fn language_shortnames(script_langs: bool) -> Vec<&'static str> {
     let mut shorts: Vec<&'static str> = layout::LANGUAGES.to_vec();
-    if is_oci {
+    if script_langs {
         shorts.extend(layout::SCRIPT_LANGUAGES);
     }
     shorts
@@ -144,8 +141,8 @@ fn language_shortnames(is_oci: bool) -> Vec<&'static str> {
 /// is provisioned automatically on demand. On first entry nothing is pre-checked;
 /// when re-editing, `current` (short names, possibly `lang@ver` from `--lang`)
 /// pre-checks exactly that set.
-fn interactive_choose_langs(is_oci: bool, current: &[String]) -> prompt::Result<Vec<String>> {
-    let shorts = language_shortnames(is_oci);
+fn interactive_choose_langs(script_langs: bool, current: &[String]) -> prompt::Result<Vec<String>> {
+    let shorts = language_shortnames(script_langs);
     let labels: Vec<String> = shorts.iter().map(|s| s.to_string()).collect();
     // Defaults: the `current` selection when re-editing (matched by the short name
     // before any `@version`), else nothing -- the baseline is opt-in; unpinned
@@ -219,7 +216,7 @@ fn backend_options(container_only: bool) -> Vec<BackendOption> {
     // Container engines follow native, in the shared ContainerEngine::ALL order.
     for eng in ContainerEngine::ALL {
         // A dev env is docker/podman only; apptainer is listed but greyed for dev.
-        let disabled = if container_only && !eng.is_oci() {
+        let disabled = if container_only && !supports(Substrate::of_engine(eng), Setting::Dev) {
             Some("not available for a dev environment (docker/podman only)".to_string())
         } else if container::engine_installed(eng) {
             None
@@ -659,8 +656,8 @@ impl EditField {
             }
             EditField::Scope => plan.scope = interactive_choose_scope()?,
             EditField::Langs => {
-                let is_oci = matches!(plan.backend, Backend::Container(e) if e.is_oci());
-                plan.lang = interactive_choose_langs(is_oci, &plan.lang)?;
+                let scripts = supports_script_langs(Substrate::of(plan.backend));
+                plan.lang = interactive_choose_langs(scripts, &plan.lang)?;
             }
             EditField::Cert => {
                 plan.cert_bundle = interactive_choose_cert_bundle(plan.cert_bundle.as_deref())?
@@ -702,7 +699,7 @@ impl EditField {
 /// adds its source and drops scope (dev envs are local-only).
 fn confirm_fields(plan: &NewPlan) -> Vec<EditField> {
     let is_container = matches!(plan.backend, Backend::Container(_));
-    let is_oci = matches!(plan.backend, Backend::Container(e) if e.is_oci());
+    let substrate = Substrate::of(plan.backend);
     let is_dev = plan.dev_source.is_some();
     let mut fields = Vec::new();
     if is_dev {
@@ -717,14 +714,16 @@ fn confirm_fields(plan: &NewPlan) -> Vec<EditField> {
     fields.push(EditField::Langs);
     // The CA bundle applies on every backend (host solves and image builds).
     fields.push(EditField::Cert);
-    if is_container {
+    if supports(substrate, Setting::SystemPackages) {
         fields.push(EditField::Packages);
     }
     // Conda packages work on every backend (they land in the pixi solve, not the
     // image), so they are always offered.
     fields.push(EditField::CondaPackages);
-    if is_oci {
+    if supports(substrate, Setting::MountHome) {
         fields.push(EditField::MountHome);
+    }
+    if supports(substrate, Setting::Dotfiles) {
         fields.push(EditField::Dotfiles);
     }
     fields.push(EditField::Default);
@@ -980,7 +979,7 @@ fn run_new_session(input: NewSessionInput) -> prompt::Result<NewPlan> {
     let backend = match cli_engine {
         Some(EngineArg::None) => {
             if is_dev {
-                return Err(dev_requires_oci().into());
+                refuse(Substrate::Native, Setting::Dev)?;
             }
             let profile = hostprobe::probe_host();
             if !profile.native_capable {
@@ -994,8 +993,8 @@ fn run_new_session(input: NewSessionInput) -> prompt::Result<NewPlan> {
         }
         Some(e) => {
             let eng: ContainerEngine = e.into();
-            if is_dev && !eng.is_oci() {
-                return Err(dev_requires_oci().into());
+            if is_dev {
+                refuse(Substrate::of_engine(eng), Setting::Dev)?;
             }
             check_docker_socket(eng);
             Backend::Container(eng)
@@ -1003,12 +1002,13 @@ fn run_new_session(input: NewSessionInput) -> prompt::Result<NewPlan> {
         None => interactive_choose_backend(is_dev)?,
     };
     let is_container = matches!(backend, Backend::Container(_));
-    let is_oci = matches!(backend, Backend::Container(e) if e.is_oci());
+    let substrate = Substrate::of(backend);
+    let scripts = supports_script_langs(substrate);
 
     // 3. Languages to PIN (checkbox multi-select; none pre-checked -- the baseline
     //    is opt-in, and unpinned languages are provisioned on demand at build time).
     let lang = if cli_lang.is_empty() {
-        interactive_choose_langs(is_oci, &[])?
+        interactive_choose_langs(scripts, &[])?
     } else {
         cli_lang
     };
@@ -1018,11 +1018,9 @@ fn run_new_session(input: NewSessionInput) -> prompt::Result<NewPlan> {
     //    on the CLI for a native backend is an error (mirrors the non-interactive
     //    path), not a silently-dropped flag.
     let system_packages = if !cli_system_package.is_empty() {
-        if !is_container {
-            return Err(system_package_not_supported().into());
-        }
+        refuse(Substrate::of(backend), Setting::SystemPackages)?;
         cli_system_package
-    } else if is_container {
+    } else if supports(substrate, Setting::SystemPackages) {
         prompt_package_file("System (apt) packages file (blank for none)")?
     } else {
         Vec::new()
@@ -1059,21 +1057,23 @@ fn run_new_session(input: NewSessionInput) -> prompt::Result<NewPlan> {
     //    overwrite the user's own files there. The persistent home is asked
     //    first; choosing one skips the dotfiles prompt entirely. Either flag on a
     //    non-OCI backend is an error.
-    if cli_mount_home.is_some() && !is_oci {
-        return Err(mount_home_not_supported().into());
+    if cli_mount_home.is_some() {
+        refuse(Substrate::of(backend), Setting::MountHome)?;
     }
     let mount_home = match cli_mount_home {
         Some(m) => Some(m),
-        None if is_oci && cli_dotfiles.is_none() => interactive_choose_mount_home(None)?,
+        None if supports(substrate, Setting::MountHome) && cli_dotfiles.is_none() => {
+            interactive_choose_mount_home(None)?
+        }
         None => None,
     };
     let dotfiles = match cli_dotfiles {
         Some(d) => Some(d),
-        None if is_oci && mount_home.is_none() => interactive_choose_dotfiles(None)?,
+        None if supports(substrate, Setting::Dotfiles) && mount_home.is_none() => interactive_choose_dotfiles(None)?,
         None => None,
     };
-    if dotfiles.is_some() && !is_oci {
-        return Err(dotfiles_not_supported().into());
+    if dotfiles.is_some() {
+        refuse(Substrate::of(backend), Setting::Dotfiles)?;
     }
 
     // 7. Name (existence checked against the chosen scope).

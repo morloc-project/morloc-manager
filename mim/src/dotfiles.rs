@@ -83,9 +83,10 @@ pub fn read_manifest(data_dir: &Path) -> Option<DotfilesManifest> {
 /// user edited survive that retraction and are then overwritten only if the new
 /// source also provides them -- which is the documented behavior of the copy.
 pub fn apply(engine: Option<ContainerEngine>, data_dir: &Path, src: &str) -> Result<()> {
-    if !matches!(engine, Some(e) if e.is_oci()) {
-        return Err(not_supported());
-    }
+    crate::refusal::refuse(
+        engine.map_or(crate::refusal::Substrate::Native, crate::refusal::Substrate::of_engine),
+        crate::refusal::Setting::Dotfiles,
+    )?;
     let src_path = Path::new(src);
     if !src_path.is_dir() {
         return Err(ManagerError::EnvError(format!(

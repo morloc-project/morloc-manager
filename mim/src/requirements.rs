@@ -16,6 +16,7 @@ use crate::constraint;
 use crate::pixi;
 use crate::envstore;
 use crate::runtime_source::local_version_tag;
+use crate::refusal::{refuse, Setting, Substrate};
 
 
 /// morloc's language-support table, in preference order: `$MORLOC_LANG_SUPPORT`
@@ -211,26 +212,6 @@ pub(crate) fn script_provisioned_langs(
         .collect()
 }
 
-/// Reject script-provisioned languages on backends whose image build cannot run
-/// the install script. OCI (docker/podman) is the only supported backend; native
-/// and apptainer get an honest "not yet implemented" error.
-pub(crate) fn reject_script_langs_off_oci(
-    langs: &[(String, String)],
-    engine: Option<ContainerEngine>,
-) -> Result<()> {
-    if matches!(engine, Some(e) if e.is_oci()) {
-        return Ok(());
-    }
-    if let Some((lang, _)) = langs.first() {
-        let backend = if engine.is_none() { "native" } else { "apptainer" };
-        return Err(ManagerError::EnvError(format!(
-            "language '{lang}' is provisioned by a container install script, which is only \
-             supported on the docker/podman backends; provisioning it on the {backend} backend \
-             is not yet implemented"
-        )));
-    }
-    Ok(())
-}
 
 
 /// A provisioned runtime plus the structured requirement set for an
@@ -339,7 +320,7 @@ pub(crate) fn resolve_env_requirements(
     // Script-provisioned languages (futhark) install via a container script, not
     // conda; reject them on non-OCI backends before the (doomed) solve/build.
     let lang_installs = script_provisioned_langs(lang_pins, &support);
-    reject_script_langs_off_oci(&lang_installs, container.map(|t| t.engine))?;
+    refuse(container.map_or(Substrate::Native, |t| Substrate::of_engine(t.engine)), Setting::ScriptLangs(&lang_installs))?;
 
     // A container build solves for the container's LINUX platform at the env's
     // architecture (the host may be macOS, whose osx-* platform the in-container

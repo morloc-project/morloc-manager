@@ -6,8 +6,6 @@ use crate::error::{ManagerError, Result};
 use crate::types::*;
 use crate::runner::launch;
 use crate::envspec;
-use crate::refusal::engine_arg_not_supported;
-use crate::refusal::flagfile_not_supported;
 use crate::runner::native::native_command;
 use crate::runner::native::activation_path;
 use crate::runner::native::apply_activation;
@@ -17,6 +15,7 @@ use crate::runner::in_container::work_mount_dir;
 use crate::selinux::volume_suffix;
 use crate::selinux::detect_selinux;
 use crate::config::flag_source;
+use crate::refusal::{refuse, Setting, Substrate};
 
 /// Resolve a to-be-installed program's declared env requirements WITHOUT building
 /// it, by running the frontend-only `morloc envspec` in the environment (host for
@@ -58,10 +57,10 @@ fn capture_in_env(
     let (name, scope, ec) = target;
     if ec.backend.is_native() {
         if !engine_args.is_empty() {
-            return Err(engine_arg_not_supported());
+            refuse(Substrate::Native, Setting::EngineArgs)?;
         }
         if flagfile.is_some() {
-            return Err(flagfile_not_supported());
+            refuse(Substrate::Native, Setting::Flagfile)?;
         }
         native_capture_env(scope, &name, &args)
     } else {

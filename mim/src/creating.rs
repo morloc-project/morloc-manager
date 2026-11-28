@@ -37,18 +37,17 @@ use crate::provision;
 use crate::types::Backend;
 use crate::types::LocalRuntimeConfig;
 use crate::arch;
-use crate::refusal::shm_size_not_supported;
 use crate::materialize::image::warn_if_emulated;
 use crate::config::install_env_flagfile;
 use crate::paths::resolve_mount_home;
 use crate::dotfiles::apply_dotfiles;
 use crate::materialize::image::build_requirement_derived_image;
-use crate::refusal::dev_requires_oci;
 use crate::runtime_source::resolve_dev_source;
 use crate::provision::resolve_stdlib_version;
 use crate::materialize::image::build_dev_container_image;
 use crate::types::DevConfig;
 use crate::runtime_source::stage_dev_agent;
+use crate::refusal::{refuse, Setting, Substrate};
 
 const MARKER: &str = ".creating";
 
@@ -480,8 +479,8 @@ pub(crate) fn container_new_derived(
     build_flags: &[String],
 ) -> Result<()> {
     let engine = target.engine;
-    if shm_size.is_some() && !engine.is_oci() {
-        return Err(shm_size_not_supported());
+    if shm_size.is_some() {
+        refuse(Substrate::of_engine(engine), Setting::ShmSize)?;
     }
     warn_if_emulated(target.arch);
     let env_name = resolve_new_env_name(scope, name, requested_version.as_deref())?;
@@ -594,9 +593,7 @@ pub(crate) fn container_new_dev(
     // A dev env's tooling (the container image + baked toolchain + pixi env) is
     // provisioned only for docker/podman; the deepest funnel for the OCI-only
     // contract (native is rejected earlier; apptainer can reach here).
-    if !engine.is_oci() {
-        return Err(dev_requires_oci());
-    }
+    refuse(Substrate::of_engine(engine), Setting::Dev)?;
     warn_if_emulated(target.arch);
     let source_path = resolve_dev_source(&source).map_err(ManagerError::EnvError)?;
     let source = source_path.to_string_lossy().into_owned();

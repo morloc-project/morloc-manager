@@ -8,8 +8,6 @@ use crate::error::{ManagerError, Result};
 use crate::types::*;
 use crate::config as cfg;
 use crate::runner;
-use crate::refusal::engine_arg_not_supported;
-use crate::refusal::flagfile_not_supported;
 use std::io;
 use crate::envlock::ensure_env_ids;
 use crate::shellinit::shell_prompt_setup;
@@ -25,6 +23,7 @@ use crate::serve::plan::scrub_serve_auth;
 use crate::serve;
 use crate::serve::leader::native_serve_handle;
 use crate::serve::plan::build_router_command;
+use crate::refusal::{refuse, Setting, Substrate};
 
 /// The `PATH` entry of an activation env-map, if present. Passed to
 /// `native_command` so the sandbox re-exports it and the launcher's own FHS
@@ -125,15 +124,13 @@ pub(crate) fn native_run_env(
     // Container-only inputs have no meaning on the host; reject rather than
     // silently drop them.
     if !req.engine_args.is_empty() {
-        return Err(engine_arg_not_supported());
+        refuse(Substrate::Native, Setting::EngineArgs)?;
     }
     if req.flagfile.is_some() {
-        return Err(flagfile_not_supported());
+        refuse(Substrate::Native, Setting::Flagfile)?;
     }
     if req.slurm_bridge {
-        return Err(ManagerError::EnvError(
-            "--slurm-bridge is only supported on the container backend".to_string(),
-        ));
+        refuse(Substrate::Native, Setting::SlurmBridge)?;
     }
 
     // The toolchain env-map is captured when the environment is materialized.
@@ -279,10 +276,10 @@ pub(crate) fn native_serve_launch(
 ) -> Result<ServeOutcome> {
     // Container-only inputs are refused, as `run` refuses them, not dropped.
     if !req.engine_args.is_empty() {
-        return Err(engine_arg_not_supported());
+        refuse(Substrate::Native, Setting::EngineArgs)?;
     }
     if req.flagfile.is_some() {
-        return Err(flagfile_not_supported());
+        refuse(Substrate::Native, Setting::Flagfile)?;
     }
     check_port_unmapped(req.host_port, req.container_port, "a native serve")?;
     let (handle, url_host) = native_serve(
