@@ -465,7 +465,7 @@ morloc
 make
 x.loc
 
-== selinux labels disabled (podman)
+== selinux, run from the home dir (podman)
 run
 --rm
 -i
@@ -480,7 +480,7 @@ $DATA/pixi:/env
 -v
 $DATA/runtime:/opt/morloc
 -v
-/home/u/proj:/work
+/home/u:/work
 -v
 $PREFIX_VOLUME:/env/.pixi
 -v

@@ -49,14 +49,13 @@ pub(crate) enum Purpose<'a> {
         cwd: &'a str,
         home: &'a str,
         bridge: Option<&'a Path>,
-        label_disable: bool,
         user_env: &'a [(String, String)],
         flags: &'a [String],
     },
     /// An envspec capture: the compiler's frontend reading a program in the
     /// caller's directory against the installed modules. It needs neither the
     /// toolchain nor the runtime.
-    Capture { args: &'a [String], cwd: &'a str, flags: &'a [String] },
+    Capture { args: &'a [String], cwd: &'a str, home: &'a str, flags: &'a [String] },
     /// Solving the environment's prefix and building its runtime with `script`.
     Materialize { script: String },
     /// A detached server.
@@ -76,6 +75,22 @@ pub(crate) struct Serve<'a> {
     pub command: &'a [String],
     pub user_env: &'a [(String, String)],
     pub flags: &'a [String],
+}
+
+/// RUN-1: whether the caller's directory, mounted under SELinux relabelling
+/// `suffix`, is mounted with labelling disabled. The home directory is unsafe
+/// to relabel, so it is; any other directory is relabelled, and one unsafe to
+/// relabel is refused.
+fn work_mount_labels(suffix: &str, cwd: &str, home: &str) -> Result<bool> {
+    if suffix.is_empty() {
+        return Ok(false);
+    }
+    let dir = |p: &str| format!("{}/", p.trim_end_matches('/'));
+    if dir(cwd) == dir(home) {
+        return Ok(true);
+    }
+    crate::selinux::validate_mount_path(cwd)?;
+    Ok(false)
 }
 
 /// Whether a run's command is an in-environment `morloc init`.
@@ -131,8 +146,9 @@ fn profile<'a>(target: &Target, purpose: Purpose<'a>) -> Result<Profile<'a>> {
     let d = target.data_dir;
     let mh = CONTAINER_MORLOC_HOME;
     Ok(match purpose {
-        Purpose::Run { env_name, args, shell, cwd, home, bridge, label_disable, user_env, flags } => {
+        Purpose::Run { env_name, args, shell, cwd, home, bridge, user_env, flags } => {
             let init = is_init(args);
+            let label_disable = if init { false } else { work_mount_labels(target.selinux_suffix, cwd, home)? };
             require_materialized(d, init || target.dev)?;
             let mut env = run_env(engine, home);
             if bridge.is_some() {
@@ -157,14 +173,14 @@ fn profile<'a>(target: &Target, purpose: Purpose<'a>) -> Result<Profile<'a>> {
                 serve: None,
             }
         }
-        Purpose::Capture { args, cwd, flags } => Profile {
+        Purpose::Capture { args, cwd, home, flags } => Profile {
             mounts: Mounts { installation: false, work: Some(cwd), bridge: None },
             env: paths::oci_base_env(mh),
             work_dir: Some(CONTAINER_WORK.to_string()),
             command: Some(args.to_vec()),
             flags: flags.to_vec(),
             interactive: false,
-            label_disable: false,
+            label_disable: work_mount_labels(target.selinux_suffix, cwd, home)?,
             make_home: true,
             serve: None,
         },
@@ -306,4 +322,79 @@ fn shell_command(data_dir: &str, env_name: &str) -> Vec<String> {
         c.push(format!("{CONTAINER_MORLOC_STATE}/{SHELLRC_NAME}"));
     }
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn capture_from(cwd: &str, suffix: &str) -> Result<RunConfig> {
+        let data = tempfile::tempdir().unwrap();
+        let d = data.path().to_string_lossy().to_string();
+        let target = Target {
+            engine: ContainerEngine::Podman,
+            image: "img:1",
+            data_dir: &d,
+            shm_size: None,
+            mount_home: None,
+            dev: false,
+            platform: None,
+            selinux_suffix: suffix,
+        };
+        container_config(&target, Purpose::Capture { args: &[], cwd, home: "/home/u", flags: &[] })
+    }
+
+    /// RUN-1: under SELinux an envspec capture from the home directory mounts
+    /// it with labelling disabled, as a run does, rather than relabelling it.
+    #[test]
+    fn a_selinux_capture_from_home_disables_labels() {
+        assert!(capture_from("/home/u", ":z").unwrap().label_disable);
+        assert!(!capture_from("/home/u/proj", ":z").unwrap().label_disable);
+        assert!(!capture_from("/home/u", "").unwrap().label_disable);
+    }
+
+    fn run_from(cwd: &str, suffix: &str, args: &[String]) -> Result<RunConfig> {
+        let data = tempfile::tempdir().unwrap();
+        let d = data.path().to_string_lossy().to_string();
+        let mirror = data.path().join("pixi").join(morloc_deps::abi::CONDA_META_MIRROR);
+        std::fs::create_dir_all(&mirror).unwrap();
+        std::fs::write(mirror.join("x"), "").unwrap();
+        std::fs::create_dir_all(data.path().join("runtime")).unwrap();
+        std::fs::write(data.path().join("runtime/x"), "").unwrap();
+        let target = Target {
+            engine: ContainerEngine::Podman,
+            image: "img:1",
+            data_dir: &d,
+            shm_size: None,
+            mount_home: None,
+            dev: false,
+            platform: None,
+            selinux_suffix: suffix,
+        };
+        let purpose =
+            Purpose::Run { env_name: "e", args, shell: false, cwd, home: "/home/u", bridge: None, user_env: &[], flags: &[] };
+        container_config(&target, purpose)
+    }
+
+    /// RUN-1: under SELinux a run from the home directory mounts it with
+    /// labelling disabled, never dropping the mount; elsewhere it relabels.
+    /// An init mounts no caller's directory.
+    #[test]
+    fn a_selinux_run_from_home_disables_labels() {
+        let make: Vec<String> = ["morloc", "make", "x.loc"].iter().map(|s| s.to_string()).collect();
+        let init: Vec<String> = ["morloc", "init"].iter().map(|s| s.to_string()).collect();
+        assert!(run_from("/home/u", ":z", &make).unwrap().label_disable);
+        assert!(!run_from("/home/u/proj", ":z", &make).unwrap().label_disable);
+        assert!(!run_from("/home/u", "", &make).unwrap().label_disable);
+        assert!(!run_from("/home/u", ":z", &init).unwrap().label_disable);
+        assert!(run_from("/", ":z", &make).is_err());
+        assert!(run_from("/", ":z", &init).is_ok());
+    }
+
+    /// RUN-1: under SELinux a capture refuses a directory unsafe to relabel.
+    #[test]
+    fn a_selinux_capture_refuses_a_path_unsafe_to_relabel() {
+        assert!(capture_from("/", ":z").is_err());
+        assert!(capture_from("/", "").is_ok());
+    }
 }

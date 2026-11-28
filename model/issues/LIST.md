@@ -319,12 +319,6 @@ SERVE-3. For a serve record with no handle, `start` uses the boolean
 `container_exists`, so an engine that does not answer counts as absent and
 a second server can start. `env_serve_probe` refuses instead. Read.
 
-### F124 Container envspec capture skips the SELinux mount guard
-RUN-1. `container_capture_env` labels the cwd mount with no
-`selinux_disables_labels` or `validate_mount_path`, so `mim install` from
-`$HOME` on an enforcing host relabels the home. `run_with_config` guards it.
-Read.
-
 ### F125 Dev-env rematerialize skips `forget_agent_solve`
 The dev branch of `rematerialize_world` returns before the call the native
 and release-container branches make, so the agent can fast-path onto a
@@ -367,4 +361,13 @@ into the live runtime. SERVE-6; part of F8. Read.
 native doctor calls it on `data_dir(Scope::System)`, so a doctor run with
 write access creates `/usr/local/share/morloc`. A check must change
 nothing. Read.
+
+### F138 A symlinked home is relabelled under SELinux
+RUN-1. The work dir is `current_dir()` (a physical path) but `HOME` is
+compared raw (`runner/launch.rs` `work_mount_labels`, `selinux.rs`
+`is_safe_to_relabel`, and `paths.rs` for `--mount-home`). With `/home` a
+link to `/var/home` (Silverblue, CoreOS) a run or capture from home gets
+`:z` on the whole home. RUN-1's text also names only run and shell, and
+says an unsafe directory is mounted unlabelled where the code refuses all
+but the home. Read.
 

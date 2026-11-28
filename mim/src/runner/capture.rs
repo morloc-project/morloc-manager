@@ -156,7 +156,9 @@ fn container_capture_env(
         platform: ec.oci_arch()?,
         selinux_suffix: suffix,
     };
-    let cfg = launch::container_config(&target, launch::Purpose::Capture { args, cwd: &cwd, flags: &extra_flags })?;
+    let home = dirs::home_dir().unwrap_or_default().to_string_lossy().to_string();
+    let purpose = launch::Purpose::Capture { args, cwd: &cwd, home: &home, flags: &extra_flags };
+    let cfg = launch::container_config(&target, purpose)?;
 
     if verbose {
         eprintln!("[mim] capturing in {}: {}", engine.name(), args.join(" "));
@@ -210,7 +212,7 @@ mod tests {
                 platform: ec.oci_arch().unwrap(),
                 selinux_suffix: ":z",
             };
-            let purpose = launch::Purpose::Capture { args: &args, cwd: "/home/u/proj", flags: &flags };
+            let purpose = launch::Purpose::Capture { args: &args, cwd: "/home/u/proj", home: "/home/u", flags: &flags };
             let cfg = launch::container_config(&target, purpose).unwrap();
             out.push_str(&format!("== {}\n{}\n\n", engine.name(), argv_text(engine, &cfg, data.path())));
         }

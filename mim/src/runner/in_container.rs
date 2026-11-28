@@ -14,7 +14,6 @@ use crate::container::check_podman_additional_stores;
 use crate::selinux::detect_selinux;
 use crate::selinux::volume_suffix;
 use crate::config::flag_source;
-use crate::selinux;
 use crate::serve::plan::ServeRequest;
 use crate::serve::plan::ServeOutcome;
 use crate::serve;
@@ -115,14 +114,7 @@ pub(crate) fn container_run_env(
         .materialize(phase, engine);
     extra_flags.extend(cli_engine_args.iter().cloned());
 
-    let is_init = launch::is_init(args);
-    let is_home_dir = normalize_trailing(&cwd) == normalize_trailing(&home);
     let platform = ec.oci_arch()?;
-
-    let label_disable = selinux_disables_labels(is_init, suffix, is_home_dir);
-    if !is_init && !suffix.is_empty() && !label_disable {
-        selinux::validate_mount_path(&cwd)?;
-    }
     if shell && (!io::stdin().is_terminal() || !io::stdout().is_terminal()) {
         eprintln!("Error: an interactive shell requires a terminal (TTY).");
         eprintln!("If connecting over SSH, use: ssh -t <host> mim shell");
@@ -146,7 +138,6 @@ pub(crate) fn container_run_env(
         cwd: &cwd,
         home: &home,
         bridge: bridge_mount.as_deref(),
-        label_disable,
         user_env,
         flags: &extra_flags,
     };
@@ -237,19 +228,6 @@ pub(crate) fn container_serve(
 }
 
 
-fn normalize_trailing(p: &str) -> String {
-    let mut s = p.to_string();
-    if !s.ends_with('/') {
-        s.push('/');
-    }
-    s
-}
-
-/// RUN-1: the home directory is unsafe to relabel, so a run from it under
-/// SELinux mounts it with labelling disabled for that container.
-fn selinux_disables_labels(is_init: bool, suffix: &str, is_home_dir: bool) -> bool {
-    !is_init && !suffix.is_empty() && is_home_dir
-}
 
 /// The host directory a run mounts as the container's `$HOME`, `None` for the
 /// env-owned `<data_dir>/home`. A configured `mount_home` wins. A user who
@@ -317,7 +295,6 @@ mod tests {
         home: &str,
         cwd: &str,
         suffix: &str,
-        label_disable: bool,
         shell: bool,
         args: &[String],
         shm_size: &str,
@@ -338,7 +315,7 @@ mod tests {
             platform,
             selinux_suffix: suffix,
         };
-        let purpose = launch::Purpose::Run { env_name, args, shell, cwd, home, bridge, label_disable, user_env, flags };
+        let purpose = launch::Purpose::Run { env_name, args, shell, cwd, home, bridge, user_env, flags };
         launch::container_config(&target, purpose)
     }
 
@@ -381,45 +358,45 @@ mod tests {
         };
         for engine in [ContainerEngine::Podman, ContainerEngine::Docker, ContainerEngine::Apptainer] {
             let cfg = run_config(
-                engine, "e", "img:1", &d, "/home/u", "/home/u/proj", "", false, false, &make,
+                engine, "e", "img:1", &d, "/home/u", "/home/u/proj", "", false, &make,
                 "2g", &flags, &user, None, false, None, None,
             )
             .unwrap();
             case("run", engine, cfg);
         }
         let shell = run_config(
-            ContainerEngine::Podman, "e", "img:1", &d, "/home/u", "/home/u/proj", "", false, true, &[],
+            ContainerEngine::Podman, "e", "img:1", &d, "/home/u", "/home/u/proj", "", true, &[],
             "2g", &[], &[], None, false, None, None,
         )
         .unwrap();
         case("shell", ContainerEngine::Podman, shell);
         let init_cfg = run_config(
-            ContainerEngine::Podman, "e", "img:1", &d, "/home/u", "/home/u/proj", "", false, false, &init,
+            ContainerEngine::Podman, "e", "img:1", &d, "/home/u", "/home/u/proj", "", false, &init,
             "2g", &[], &[], None, false, None, None,
         )
         .unwrap();
         case("init", ContainerEngine::Podman, init_cfg);
         let dev = run_config(
-            ContainerEngine::Podman, "e", "img:1", &d, "/home/u", "/home/u/proj", "", false, false, &make,
+            ContainerEngine::Podman, "e", "img:1", &d, "/home/u", "/home/u/proj", "", false, &make,
             "2g", &[], &user, Some(&bridge), true, Some(&mounted_home), Some(arch::Arch::Arm64),
         )
         .unwrap();
         case("dev, bridge, mounted home, platform", ContainerEngine::Podman, dev);
         let docker_platform = run_config(
-            ContainerEngine::Docker, "e", "img:1", &d, "/home/u", "/home/u/proj", "", false, false, &make,
+            ContainerEngine::Docker, "e", "img:1", &d, "/home/u", "/home/u/proj", "", false, &make,
             "2g", &flags, &[], None, false, None, Some(arch::Arch::X86_64),
         )
         .unwrap();
         case("platform", ContainerEngine::Docker, docker_platform);
         let bare = run_config(
-            ContainerEngine::Apptainer, "e", "img.sif", &d, "/home/u", "/home/u/proj", "", false, false, &[],
+            ContainerEngine::Apptainer, "e", "img.sif", &d, "/home/u", "/home/u/proj", "", false, &[],
             "2g", &[], &[], None, false, None, None,
         )
         .unwrap();
         case("no command", ContainerEngine::Apptainer, bare);
-        for (label_disable, title) in [(false, "selinux relabel"), (true, "selinux labels disabled")] {
+        for (cwd, title) in [("/home/u/proj", "selinux relabel"), ("/home/u", "selinux, run from the home dir")] {
             let cfg = run_config(
-                ContainerEngine::Podman, "e", "img:1", &d, "/home/u", "/home/u/proj", ":z", label_disable,
+                ContainerEngine::Podman, "e", "img:1", &d, "/home/u", cwd, ":z",
                 false, &make, "2g", &[], &[], None, false, None, None,
             )
             .unwrap();
@@ -429,16 +406,6 @@ mod tests {
     }
     use crate::test_fixtures::ScopeFixture;
     use crate::test_fixtures::running_as_root;
-
-    /// RUN-1: under SELinux a run from the home directory mounts it with
-    /// labelling disabled, never dropping the mount; elsewhere it relabels.
-    #[test]
-    fn a_selinux_run_from_home_disables_labels() {
-        assert!(selinux_disables_labels(false, ":z", true));
-        assert!(!selinux_disables_labels(false, ":z", false));
-        assert!(!selinux_disables_labels(false, "", true));
-        assert!(!selinux_disables_labels(true, ":z", true));
-    }
 
     #[test]
     fn the_root_directory_is_never_mounted_as_the_work_dir() {
