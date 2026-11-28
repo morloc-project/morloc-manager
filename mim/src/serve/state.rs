@@ -111,12 +111,12 @@ pub(crate) fn container_serve_probe(engine: ContainerEngine, name: &str) -> cont
 /// handle-less legacy record falls back to the container-name probe only for
 /// container backends -- native serves always record a handle, so a native env
 /// reaching that fallback simply is not serving.
-pub(crate) fn env_serve_probe(scope: Scope, name: &str, ec: &EnvironmentConfig) -> container::Probe {
+pub(crate) fn env_serve_probe(scope: Scope, name: &str, backend: Backend) -> container::Probe {
     let Some(rt) = cfg::read_serve_runtime(scope, name) else { return container::Probe::Absent };
     if let Some(handle) = &rt.handle {
         return serve_handle_probe(handle);
     }
-    match ec.backend.container_engine() {
+    match backend.container_engine() {
         Some(engine) => container_serve_probe(engine, &serve::serve_container_name(name)),
         None => container::Probe::Absent,
     }
@@ -133,7 +133,7 @@ pub(crate) fn clear_for_start(
     verbose: bool,
 ) -> Result<()> {
     let Some(rt) = cfg::read_serve_runtime(scope, name) else { return Ok(()) };
-    match env_serve_probe(scope, name, ec) {
+    match env_serve_probe(scope, name, ec.backend) {
         container::Probe::Absent => Ok(()),
         container::Probe::Unknown(why) => {
             Err(ManagerError::EnvError(format!("cannot tell whether '{name}' is already serving: {why}.")))
@@ -157,8 +157,8 @@ pub(crate) fn clear_for_start(
 /// Fail with `serving` when the env has a live server, and also when the
 /// engine cannot say: the callers are about to move or delete what a server
 /// would be running from.
-pub(crate) fn require_not_serving(scope: Scope, name: &str, ec: &EnvironmentConfig, serving: String) -> Result<()> {
-    refuse_unless_absent(env_serve_probe(scope, name, ec), serving)
+pub(crate) fn require_not_serving(scope: Scope, name: &str, backend: Backend, serving: String) -> Result<()> {
+    refuse_unless_absent(env_serve_probe(scope, name, backend), serving)
 }
 
 pub(crate) fn refuse_unless_absent(probe: container::Probe, present: String) -> Result<()> {

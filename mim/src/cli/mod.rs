@@ -2563,7 +2563,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             // retires the container name it was launched under.
             if let Some(new) = &new_name {
                 environment::validate_rename(env_scope, &env_name, new, &ec)?;
-                require_not_serving(env_scope, &env_name, &ec, format!(
+                require_not_serving(env_scope, &env_name, ec.backend, format!(
                     "environment '{env_name}' is being served; stop it first with \
                      'mim stop --env {env_name}', then rename it."
                 ))?;
@@ -3262,7 +3262,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             let (env_name, scope, ec) = resolve_env_or_default(env)?;
             // Backend-neutral: eval is an HTTP client, and a native serve is as
             // valid a target as a container one.
-            if env_serve_probe(scope, &env_name, &ec) == container::Probe::Absent {
+            if env_serve_probe(scope, &env_name, ec.backend) == container::Probe::Absent {
                 return Err(ManagerError::EnvError(format!(
                     "No server running for '{env_name}'. Start with: mim start --env {env_name}"
                 )));

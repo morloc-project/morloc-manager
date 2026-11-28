@@ -184,7 +184,7 @@ pub(crate) fn clear_materialized_marker(scope: Scope, name: &str, ec: &Environme
 /// them persistent; a compiled pool built against the previous runtime is
 /// rebuilt by the next `morloc make`, as after any update.
 pub(crate) fn reset_for_reinit(lock: &envstore::EnvLock, scope: Scope, name: &str, ec: &EnvironmentConfig) -> Result<()> {
-    require_not_serving(scope, name, ec, format!(
+    require_not_serving(scope, name, ec.backend, format!(
         "environment '{name}' is being served; stop it first with \
          'mim stop --env {name}', then rebuild it."
     ))?;
@@ -264,7 +264,8 @@ fn discard_derived_state(
 /// they are never persisted; once the program builds, `morloc make --install`
 /// writes its real `envspec.json`, which `gather_env_specs` then picks up. The
 /// container/native solve caches make this a no-op when requirements are
-/// unchanged. `lock` comes from `adopted_env_lock`.
+/// unchanged. Every backend's rebuild then drops the in-env agent's record of
+/// its last solve. `lock` comes from `adopted_env_lock`.
 pub(crate) fn rematerialize_env(
     lock: &envstore::EnvLock,
     scope: Scope,
@@ -274,7 +275,11 @@ pub(crate) fn rematerialize_env(
     build_flags: &[String],
     verbose: bool,
 ) -> Result<()> {
-    rematerialize_world(lock, scope, name, extra_specs, requested_version, build_flags, verbose)?;
+    // A failed rebuild may have rewritten part of the prefix, so the agent's
+    // record of it goes either way; dropping it costs only a re-solve.
+    let rebuilt = rematerialize_world(lock, scope, name, extra_specs, requested_version, build_flags, verbose);
+    forget_agent_solve(scope, name);
+    rebuilt?;
     localdeps::sweep_store_or_warn(&envstore::EnvContext::new(cfg::env_data_dir(scope, name)));
     Ok(())
 }
@@ -349,7 +354,6 @@ fn rematerialize_world(
         let mut ec = ec;
         ec.morloc_version = mver.parse::<Version>().ok();
         cfg::write_env_config(scope, name, &ec)?;
-        forget_agent_solve(scope, name);
         return Ok(());
     }
 
@@ -362,8 +366,24 @@ fn rematerialize_world(
     ec.built_image = Some(image_tag);
     ec.morloc_version = mver.parse::<Version>().ok();
     cfg::write_env_config(scope, name, &ec)?;
-    forget_agent_solve(scope, name);
     Ok(())
+}
+
+/// Refuse a rebuild of environment `name` while it is served, or may be: the
+/// rebuild writes the runtime and the prefix the server is running from.
+/// Called where a backend has decided its requirements changed, so an
+/// unchanged rebuild goes ahead.
+pub(crate) fn refuse_rebuild_while_serving(scope: Scope, name: &str, backend: crate::types::Backend) -> Result<()> {
+    crate::serve::state::require_not_serving(
+        scope,
+        name,
+        backend,
+        format!(
+            "Cannot rebuild environment '{name}' while it is being served: the \
+             rebuild would overwrite the runtime it is running from. Run \
+             'mim stop --env {name}' first."
+        ),
+    )
 }
 
 /// Drop the in-env agent's record of its last solve after the manager has
@@ -464,6 +484,7 @@ pub(crate) fn gate_module_compat(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::types::Phase;
     use crate::types::FlagConfig;
     use crate::envlock::env_lock;
@@ -571,4 +592,35 @@ mod tests {
             Vec::<String>::new()
         );
     }
+    /// A rebuild is refused while the environment is served, and while its
+    /// engine cannot say whether it is; with no server it goes ahead.
+    #[test]
+    fn a_rebuild_is_refused_while_the_environment_is_served() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        let backend = crate::types::Backend::Container(ContainerEngine::Podman);
+        assert!(refuse_rebuild_while_serving(Scope::Local, "e", backend).is_ok());
+        let rt = crate::types::ServeRuntime {
+            mcp: Vec::new(),
+            api: Vec::new(),
+            eval: false,
+            host: "127.0.0.1".to_string(),
+            port: 8080,
+            token_required: false,
+            handle: Some(crate::types::ServeHandle::Container {
+                engine: ContainerEngine::Podman,
+                name: "morloc-serve-u-e".to_string(),
+            }),
+        };
+        cfg::write_serve_runtime(Scope::Local, "e", &rt).unwrap();
+        {
+            let _engine = crate::container::test_engine::use_program("/usr/bin/true");
+            let err = refuse_rebuild_while_serving(Scope::Local, "e", backend).unwrap_err();
+            assert!(err.to_string().contains("while it is being served"), "{err}");
+        }
+        let _engine = crate::container::test_engine::use_program(crate::container::test_engine::UNANSWERING);
+        let err = refuse_rebuild_while_serving(Scope::Local, "e", backend).unwrap_err();
+        assert!(err.to_string().contains("cannot tell"), "{err}");
+    }
+
 }

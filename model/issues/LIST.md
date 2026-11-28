@@ -314,11 +314,6 @@ check are judged by the compiler.
 `modify --env-name y --set-default --system` as non-root renames the env
 (and writes certs), then fails `check_system_write_access`. Read.
 
-### F125 Dev-env rematerialize skips `forget_agent_solve`
-The dev branch of `rematerialize_world` returns before the call the native
-and release-container branches make, so the agent can fast-path onto a
-prefix missing deps. Read.
-
 ### F128 The SELinux relabel guard blocks only `/`, `/tmp`, `/var/tmp`
 `selinux::is_unsafe_system_path`; `/etc`, `/usr`, `/var`, `/home` pass, and
 `normalize` does not resolve `..`. `mim run` from `/etc` on an enforcing

@@ -16,8 +16,6 @@ use crate::materialize::store::prime_requirements_store;
 use crate::materialize::image::cache_key;
 use crate::cert;
 use crate::materialize::materialized_marker;
-use crate::serve::state::refuse_unless_absent;
-use crate::serve::state::serve_handle_probe;
 use crate::hostprobe;
 use crate::fhs;
 use crate::requirements::adopt_pulled_runtimes;
@@ -181,20 +179,8 @@ pub(crate) fn materialize_native_env(
     }
 
     // Requirements changed -> `morloc init` below rebuilds and cp/links over the
-    // env's morloc-nexus + libmorloc.so. Refuse if a serve is live: overwriting a
-    // running executable fails with ETXTBSY and corrupts the live runtime.
-    if let Some(rt) = cfg::read_serve_runtime(scope, name) {
-        if let Some(handle) = &rt.handle {
-            refuse_unless_absent(
-                serve_handle_probe(handle),
-                format!(
-                    "Cannot re-materialize native environment '{name}' while it is being \
-                     served: `morloc init` would overwrite the running runtime. \
-                     Run 'mim stop --env {name}' first."
-                ),
-            )?;
-        }
-    }
+    // env's morloc-nexus + libmorloc.so.
+    super::refuse_rebuild_while_serving(scope, name, Backend::Native)?;
 
     // On a host without a standard FHS (NixOS) build the shared FHS sandbox now;
     // the solve, activation capture, and `morloc init` below all run conda ELFs

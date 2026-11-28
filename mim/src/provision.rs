@@ -734,11 +734,20 @@ fn download_mim(trust: &Trust, triple: &str, dest: &Path) -> Result<()> {
 /// Copy a `mim` agent binary into a runtime-bin dir (an in-container staging dir)
 /// and set its exec bit, so an in-container `morloc make` runs it via
 /// MORLOC_BUILD_HOOK. (`copy_file` follows a symlink, so a dev-staged symlink
-/// copies the real binary in.)
+/// copies the real binary in.) The new binary is renamed over the old one, so
+/// an agent a container is running keeps its own file.
 pub fn stage_mim_agent(src: &Path, runtime_bin_dir: &Path) -> Result<()> {
     let dest = runtime_mim_bin(runtime_bin_dir);
-    copy_file(src, &dest)?;
-    make_executable(&dest)
+    let staging = runtime_bin_dir.join(format!(".mim.staging.{}", std::process::id()));
+    let staged = copy_file(src, &staging).and_then(|()| make_executable(&staging)).and_then(|()| {
+        std::fs::rename(&staging, &dest).map_err(|e| {
+            ManagerError::EnvError(format!("cannot move {} into place: {e}", dest.display()))
+        })
+    });
+    if staged.is_err() {
+        let _ = std::fs::remove_file(&staging);
+    }
+    staged
 }
 
 /// The Rust workspace source within a provisioned runtime store; this is
@@ -1250,6 +1259,26 @@ mod tests {
         assert!(offenders.is_empty(), "{offenders:?}");
     }
     use super::*;
+
+    /// Staging an agent over one a running container may be executing never
+    /// writes into that file: the new one replaces it whole, so the running
+    /// one keeps its own.
+    #[test]
+    fn staging_an_agent_replaces_the_old_file_rather_than_writing_into_it() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("mim-new");
+        std::fs::write(&src, "new agent").unwrap();
+        let bin = dir.path().join("dev-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let dest = runtime_mim_bin(&bin);
+        std::fs::write(&dest, "old agent").unwrap();
+        let before = std::fs::metadata(&dest).unwrap().ino();
+        stage_mim_agent(&src, &bin).unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "new agent");
+        assert_ne!(std::fs::metadata(&dest).unwrap().ino(), before, "the agent was written in place");
+        assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 1, "a staging file was left behind");
+    }
 
     /// Two links to one directory each get its content; only a link back into
     /// a directory being copied (a cycle) is skipped.
