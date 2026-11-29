@@ -24,7 +24,7 @@ CONSTANT Variant, Legacy, WrongMarker, Modify, SRuns
 \* again for the restore.
 \* "commit_first": an agent writes its spec and removes the specs it
 \* supersedes before its solve, instead of after it.
-\* Legacy: an older agent also runs. WrongMarker: p's MORLOC_ENV_STORE
+\* Legacy: an older agent also runs. WrongMarker: p's _MORLOC_ENV_STORE
 \* names P. Modify: r runs.
 
 Actors == {"s", "p", "m", "l", "r"}

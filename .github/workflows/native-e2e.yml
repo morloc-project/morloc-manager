@@ -35,6 +35,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Unit tests
+        env:
+          MIM_SKIP_COMPILER_TABLE: 1
         run: cargo test --workspace
 
       - name: Live activation capture with the pinned pixi

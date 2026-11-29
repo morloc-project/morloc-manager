@@ -356,6 +356,38 @@ impl EnvContext {
         remove_if_present(&self.activation_cache_path())
     }
 
+    fn solving_mark_path(&self) -> PathBuf {
+        self.pixi_dir().join(".morloc-solving")
+    }
+
+    fn solving_mark(&self) -> Option<SolveMark> {
+        let text = std::fs::read_to_string(self.solving_mark_path()).ok()?;
+        Some(if text.trim() == CASEFOLD_MARK { SolveMark::Unrepresentable } else { SolveMark::Interrupted })
+    }
+
+    /// ENV-6: why the last in-env install into the prefix did not finish, if
+    /// one did not. One still running is not reported. Reads only.
+    pub fn interrupted_solve(&self) -> Option<SolveMark> {
+        let _held = match File::open(self.solve_lock_path()) {
+            Ok(file) => Some(Flock::lock(file, FlockArg::LockSharedNonblock).ok()?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return None,
+        };
+        self.solving_mark()
+    }
+
+    /// The unfinished in-env install, to the holder of the lock.
+    pub fn solving_marked(&self, lock: &EnvLock) -> Result<Option<SolveMark>> {
+        self.owns(lock)?;
+        Ok(self.solving_mark())
+    }
+
+    /// ENV-6: the prefix was rebuilt by the manager, or discarded.
+    pub fn clear_solving_mark(&self, lock: &EnvLock) -> Result<()> {
+        self.owns(lock)?;
+        remove_if_present(&self.solving_mark_path())
+    }
+
     /// The env's shim-ABI pin spec, if one has been recorded.
     fn read_abi_lock(&self) -> Result<Option<EnvSpec>> {
         read_optional_spec(&self.abi_lock_path())
@@ -513,9 +545,10 @@ impl EnvContext {
             (Some(_), Some(_)) => Err(DepsError::Env(format!(
                 "the requirements store {} and the pixi project {} belong to different \
                  environments; nothing was changed. A build sees its environment's store \
-                 through MORLOC_ENV_STORE, which `mim run` and `mim shell` set.",
+                 through {}, which `mim run` and `mim shell` set.",
                 self.requirements_dir().display(),
-                self.pixi_dir().display()
+                self.pixi_dir().display(),
+                crate::envvars::ENV_STORE
             ))),
             _ => Err(DepsError::Env(format!(
                 "the requirements store {} or the pixi project {} has no environment id; \
@@ -556,8 +589,16 @@ impl EnvContext {
             let guard = match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
                 Ok(guard) => guard,
                 Err((file, Errno::EAGAIN)) => {
-                    eprintln!("Waiting for another dependency sync on this environment to finish...");
-                    Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, e)| lock_err(e))?
+                    // ENV-6: a reader of the solve mark.
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
+                        Ok(guard) => guard,
+                        Err((file, Errno::EAGAIN)) => {
+                            eprintln!("Waiting for another dependency sync on this environment to finish...");
+                            Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, e)| lock_err(e))?
+                        }
+                        Err((_, e)) => return Err(lock_err(e)),
+                    }
                 }
                 Err((_, e)) => return Err(lock_err(e)),
             };
@@ -641,6 +682,7 @@ impl EnvContext {
         specs: &[EnvSpec],
         inputs: &SolveInputs,
         try_locked: bool,
+        frozen: bool,
     ) -> Result<SolveOutcome> {
         let reqs = self.requirement_set(specs, inputs)?;
         let digest = crate::pixi::requirement_digest(&reqs);
@@ -651,6 +693,11 @@ impl EnvContext {
         if let Some(activation) = self.solved_activation(&reqs) {
             return Ok(SolveOutcome { activation, solved: false });
         }
+        // DEP-10: an immutable environment's unchanged world is only activated.
+        if frozen {
+            let activation = crate::pixi::capture_frozen_activation(&pixi_dir, inputs.pixi_bin)?;
+            return Ok(SolveOutcome { activation, solved: false });
+        }
         // Invalidate the cached activation BEFORE touching the prefix. Otherwise an
         // interrupted materialize (SIGKILL mid install) that has already written the
         // new digest would leave a half-installed prefix that still passes `is_dir()`
@@ -659,6 +706,12 @@ impl EnvContext {
         // whole, forcing a corrective re-materialize.
         let _ = std::fs::remove_file(&cache_path);
         let _ = std::fs::remove_file(&digest_path);
+        // ENV-6: only a fresh prefix clears a refusal of its files. A new
+        // manifest, and pixi even when it only resolves, changes the world.
+        let unrepresentable = self.solving_mark() == Some(SolveMark::Unrepresentable);
+        if !unrepresentable {
+            write_replacing(&self.solving_mark_path(), "install")?;
+        }
         let mut written = crate::pixi::render_manifest(&reqs);
         crate::pixi::write_manifest(&pixi_dir, &written)?;
         // In-env agent path (`mim sync`): the built image already sets the CA env vars,
@@ -707,10 +760,18 @@ impl EnvContext {
         // The world just changed, so a package new to this env may ship paths that
         // a case-folding filesystem cannot keep apart. Checked before the
         // activation is cached, so a refused prefix leaves no usable state.
-        crate::casefold::check_pixi_dir(&pixi_dir)?;
+        if let Err(e) = crate::casefold::check_pixi_dir(&pixi_dir) {
+            return Err(match write_replacing(&self.solving_mark_path(), CASEFOLD_MARK) {
+                Ok(()) => e,
+                Err(w) => DepsError::Env(format!("{e}\n{w}")),
+            });
+        }
         let activation =
             crate::pixi::capture_activation(&pixi_dir, inputs.pixi_bin, None, None)?;
         write_activation_cache(&cache_path, &activation);
+        if !unrepresentable {
+            remove_if_present(&self.solving_mark_path())?;
+        }
         // Record the digest of the world we just materialized so the next make can
         // fast-path. Written only after success, so a failed build is retried.
         let _ = std::fs::write(&digest_path, solved_digest(&digest, &written));
@@ -764,7 +825,7 @@ impl EnvContext {
     /// would not when the last solve here was of the same world, or, with that
     /// record gone (`mim update` drops it, a frozen image never carries it),
     /// when the manifest on disk is the one this world renders and the prefix
-    /// exists. Writes nothing.
+    /// exists with no install unfinished. Writes nothing.
     pub fn sync_changes_world(
         &self,
         program: &str,
@@ -787,9 +848,12 @@ impl EnvContext {
         let pixi_dir = self.pixi_dir();
         let on_disk = std::fs::read_to_string(pixi_dir.join("pixi.toml")).ok();
         let same = on_disk.as_deref() == Some(crate::pixi::render_manifest(&reqs).as_str());
-        Ok(!(same && crate::abi::conda_prefix(&pixi_dir).is_dir()))
+        Ok(!(same && crate::abi::conda_prefix(&pixi_dir).is_dir() && self.solving_mark().is_none()))
     }
 
+    /// Solve and install the world with `program`'s spec, and commit the spec.
+    /// `frozen`: the environment is immutable and the world unchanged
+    /// (`sync_changes_world`), so the prefix is only activated.
     pub fn sync(
         &self,
         lock: &EnvLock,
@@ -798,6 +862,7 @@ impl EnvContext {
         spec_json: &str,
         supersede_scratch: bool,
         inputs: &SolveInputs,
+        frozen: bool,
     ) -> Result<Vec<(String, String)>> {
         self.owns(lock)?;
         self.check_env_ids()?;
@@ -810,7 +875,7 @@ impl EnvContext {
         let specs = self.sync_world_with(Some(&change))?;
         // Prefer the manager's tested lock (`--locked`); re-solve only if it cannot
         // satisfy this program's world.
-        let outcome = self.solve_world(&specs, inputs, true)?;
+        let outcome = self.solve_world(&specs, inputs, true, frozen)?;
         self.commit(&change, spec_json)?;
         // DEP-5: the pin follows the prefix; one this sync cannot record, the
         // next records.
@@ -915,7 +980,7 @@ impl EnvContext {
         }
         // Force a real re-solve (never `--locked`): clean's purpose is to DROP an
         // unreferenced language, and installing the existing lock would keep it.
-        let outcome = self.solve_world(&specs, inputs, false)?;
+        let outcome = self.solve_world(&specs, inputs, false, false)?;
         self.clear_scratch(lock)?;
         let dropped = if outcome.solved {
             self.record_abi_lock(inputs.lang_support.morloc_version.as_str(), inputs.lang_support)?;
@@ -958,6 +1023,17 @@ impl EnvContext {
             .map_err(|e| DepsError::Env(format!("cannot create {}: {e}", self.env_home.display())))?;
         self.lock_env()
     }
+}
+
+const CASEFOLD_MARK: &str = "casefold";
+
+/// An in-env install into the prefix that did not finish (ENV-6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SolveMark {
+    /// Failed or interrupted part-way; running the build again finishes it.
+    Interrupted,
+    /// Installed packages this filesystem cannot hold.
+    Unrepresentable,
 }
 
 /// A spec write a sync commits once its solve succeeds: the program's slot
@@ -1654,6 +1730,67 @@ mod tests {
         path
     }
 
+    /// ENV-6: an install into the prefix that does not finish is marked until
+    /// one finishes; one still running is not reported.
+    #[test]
+    fn an_unfinished_install_is_marked_until_one_finishes() {
+        let (d, ctx) = ctx();
+        adopted(&ctx);
+        let support = support();
+        let channels = crate::pixi::default_channels();
+        let py = spec(r#"{"lang":"py"}"#);
+
+        let pixi = failing_pixi(d.path());
+        let inputs = SolveInputs { lang_support: &support, pixi_bin: &pixi, platform: "linux-64", channels: &channels };
+        let lock = ctx.lock_env().unwrap();
+        assert!(ctx.sync(&lock, "p", Provenance::Scratch, &py, false, &inputs, false).is_err());
+        assert_eq!(ctx.interrupted_solve(), None, "still running");
+        drop(lock);
+        assert_eq!(ctx.interrupted_solve(), Some(SolveMark::Interrupted));
+
+        let pixi = fake_pixi(d.path());
+        let inputs = SolveInputs { lang_support: &support, pixi_bin: &pixi, platform: "linux-64", channels: &channels };
+        let lock = ctx.lock_env().unwrap();
+        ctx.sync(&lock, "p", Provenance::Scratch, &py, false, &inputs, false).unwrap();
+        drop(lock);
+        assert_eq!(ctx.interrupted_solve(), None, "running the build again finishes it");
+
+        std::fs::write(ctx.solving_mark_path(), "install").unwrap();
+        ctx.clear_solve_cache().unwrap();
+        assert!(ctx.sync_changes_world("p", Provenance::Scratch, &py, false, &inputs).unwrap(), "an unfinished install is a change");
+        let lock = ctx.lock_env().unwrap();
+        ctx.clear_solving_mark(&lock).unwrap();
+        drop(lock);
+        assert_eq!(ctx.interrupted_solve(), None);
+
+        std::fs::write(ctx.solving_mark_path(), CASEFOLD_MARK).unwrap();
+        let lock = ctx.lock_env().unwrap();
+        ctx.sync(&lock, "q", Provenance::Scratch, &py, false, &inputs, false).unwrap();
+        drop(lock);
+        assert_eq!(ctx.interrupted_solve(), Some(SolveMark::Unrepresentable), "only a fresh prefix clears it");
+    }
+
+    /// DEP-10: an immutable environment's unchanged world is activated, not
+    /// installed again.
+    #[test]
+    fn a_frozen_sync_installs_nothing() {
+        let (d, ctx) = ctx();
+        adopted(&ctx);
+        let pixi = fake_pixi(d.path());
+        let support = support();
+        let channels = crate::pixi::default_channels();
+        let inputs = SolveInputs { lang_support: &support, pixi_bin: &pixi, platform: "linux-64", channels: &channels };
+        let py = spec(r#"{"lang":"py"}"#);
+        let lock = ctx.lock_env().unwrap();
+        ctx.sync(&lock, "p", Provenance::Scratch, &py, false, &inputs, false).unwrap();
+        ctx.clear_solve_cache().unwrap();
+        assert!(!ctx.sync_changes_world("p", Provenance::Scratch, &py, false, &inputs).unwrap());
+        let n = installs(&pixi);
+        let activation = ctx.sync(&lock, "p", Provenance::Scratch, &py, false, &inputs, true).unwrap();
+        assert_eq!(installs(&pixi), n);
+        assert!(activation.iter().any(|(k, _)| k == "CONDA_PREFIX"), "{activation:?}");
+    }
+
     fn installs(pixi: &Path) -> usize {
         std::fs::read_to_string(pixi.parent().unwrap().join("installs")).map(|t| t.lines().count()).unwrap_or(0)
     }
@@ -1677,7 +1814,7 @@ mod tests {
         let before = texts(&ctx.gather().unwrap());
         let lock = ctx.lock_env().unwrap();
         let err = ctx
-            .sync(&lock, "nexus", Provenance::Installed, &spec(r#"{"lang":"py","constraint":"3.11.*"}"#), true, &inputs)
+            .sync(&lock, "nexus", Provenance::Installed, &spec(r#"{"lang":"py","constraint":"3.11.*"}"#), true, &inputs, false)
             .unwrap_err();
         assert!(err.to_string().contains("pixi"), "the solve itself must fail: {err}");
         assert_eq!(texts(&ctx.gather().unwrap()), before);
@@ -1697,7 +1834,7 @@ mod tests {
         let channels = crate::pixi::default_channels();
         let inputs = SolveInputs { lang_support: &support, pixi_bin: &pixi, platform: "linux-64", channels: &channels };
         let lock = ctx.lock_env().unwrap();
-        ctx.sync(&lock, "nexus", Provenance::Installed, &spec(r#"{"lang":"py"}"#), true, &inputs).unwrap();
+        ctx.sync(&lock, "nexus", Provenance::Installed, &spec(r#"{"lang":"py"}"#), true, &inputs, false).unwrap();
         assert_eq!(texts(&ctx.gather_installed().unwrap()), texts(&[EnvSpec::from_json(&spec(r#"{"lang":"py"}"#)).unwrap()]));
         assert_eq!(ctx.program_names().unwrap(), vec!["nexus", "other"]);
         assert_eq!(ctx.gather_scratch().unwrap().len(), 1);
@@ -1718,9 +1855,9 @@ mod tests {
         let inputs = SolveInputs { lang_support: &support, pixi_bin: &pixi, platform: "linux-64", channels: &channels };
         let lock = ctx.lock_env().unwrap();
         for (name, prov) in [("mid", Provenance::Scratch), ("beta", Provenance::Installed)] {
-            ctx.sync(&lock, name, prov, &spec(r#"{"lang":"py"}"#), false, &inputs).unwrap();
+            ctx.sync(&lock, name, prov, &spec(r#"{"lang":"py"}"#), false, &inputs, false).unwrap();
             let n = installs(&pixi);
-            ctx.sync(&lock, name, prov, &spec(r#"{"lang":"py"}"#), false, &inputs).unwrap();
+            ctx.sync(&lock, name, prov, &spec(r#"{"lang":"py"}"#), false, &inputs, false).unwrap();
             assert_eq!(installs(&pixi), n, "{name} solved again");
         }
     }
@@ -1738,7 +1875,7 @@ mod tests {
         let lock = ctx.lock_env().unwrap();
         let same = spec(r#"{"lang":"py"}"#);
         assert!(ctx.sync_changes_world("p", Provenance::Scratch, &same, false, &inputs).unwrap());
-        ctx.sync(&lock, "p", Provenance::Scratch, &same, false, &inputs).unwrap();
+        ctx.sync(&lock, "p", Provenance::Scratch, &same, false, &inputs, false).unwrap();
         assert!(!ctx.sync_changes_world("p", Provenance::Scratch, &same, false, &inputs).unwrap());
         // `mim update` forgets the agent's solve record, and a frozen image does
         // not carry it; the manifest on disk still names the solved world.
@@ -1763,11 +1900,11 @@ mod tests {
         ctx.write_spec(&lk(&ctx), "nexus", Provenance::Scratch, &spec(r#"{"lang":"py","constraint":"3.11.*"}"#)).unwrap();
         let lock = ctx.lock_env().unwrap();
         let vendored = r#"{"envspec_version":2,"morloc_version":"0","packages":{"py":[{"name":"mylib","source":"vendored","path":"/s/mylib"}]}}"#;
-        ctx.sync(&lock, "nexus", Provenance::Installed, vendored, true, &inputs).unwrap();
+        ctx.sync(&lock, "nexus", Provenance::Installed, vendored, true, &inputs, false).unwrap();
         assert!(ctx.gather_scratch().unwrap().is_empty());
 
         let later = spec(r#"{"lang":"py","constraint":"3.12.*"}"#);
-        ctx.sync(&lock, "nexus", Provenance::Scratch, &later, false, &inputs).unwrap();
+        ctx.sync(&lock, "nexus", Provenance::Scratch, &later, false, &inputs, false).unwrap();
         assert_eq!(texts(&ctx.gather_scratch().unwrap()), texts(&[EnvSpec::from_json(&later).unwrap()]));
     }
 
@@ -1826,13 +1963,13 @@ mod tests {
         let channels = crate::pixi::default_channels();
         let inputs = SolveInputs { lang_support: &support, pixi_bin: &pixi, platform: "linux-64", channels: &channels };
         let lock = ctx.lock_env().unwrap();
-        ctx.sync(&lock, "prog", Provenance::Scratch, &spec(r#"{"lang":"py"}"#), false, &inputs).unwrap();
+        ctx.sync(&lock, "prog", Provenance::Scratch, &spec(r#"{"lang":"py"}"#), false, &inputs, false).unwrap();
         let meta = crate::abi::conda_prefix(&ctx.pixi_dir()).join("conda-meta");
         std::fs::write(meta.join("python-3.12.9-0.json"), r#"{"name":"python","version":"3.12.9"}"#).unwrap();
         let _ = std::fs::remove_file(ctx.abi_lock_path());
         let n = installs(&pixi);
 
-        ctx.sync(&lock, "prog", Provenance::Scratch, &spec(r#"{"lang":"py"}"#), false, &inputs).unwrap();
+        ctx.sync(&lock, "prog", Provenance::Scratch, &spec(r#"{"lang":"py"}"#), false, &inputs, false).unwrap();
         assert_eq!(installs(&pixi), n, "the fixture must take the fast path");
         assert!(ctx.has_abi_lock());
     }
@@ -1850,7 +1987,7 @@ mod tests {
         let pixi = fake_pixi(d.path());
         let channels = crate::pixi::default_channels();
         let inputs = SolveInputs { lang_support: &support, pixi_bin: &pixi, platform: "linux-64", channels: &channels };
-        assert!(b.sync(&lock_a, "prog", Provenance::Scratch, &spec(r#"{"lang":"py"}"#), false, &inputs).is_err());
+        assert!(b.sync(&lock_a, "prog", Provenance::Scratch, &spec(r#"{"lang":"py"}"#), false, &inputs, false).is_err());
         assert!(b.clean(&lock_a, &inputs).is_err());
         assert!(b.gather().unwrap().is_empty());
     }
@@ -1895,7 +2032,7 @@ mod tests {
         let support = support();
         let channels = crate::pixi::default_channels();
         let inputs = SolveInputs { lang_support: &support, pixi_bin: &pixi, platform: "linux-64", channels: &channels };
-        ctx.sync(&ctx.lock_env().unwrap(), "prog", Provenance::Scratch, &spec(r#"{"lang":"py"}"#), false, &inputs).unwrap();
+        ctx.sync(&ctx.lock_env().unwrap(), "prog", Provenance::Scratch, &spec(r#"{"lang":"py"}"#), false, &inputs, false).unwrap();
         let rendered = std::fs::read_to_string(ctx.pixi_dir().join("pixi.toml")).unwrap();
         assert_eq!(solved_manifest(&ctx), rendered);
 
@@ -1905,7 +2042,7 @@ mod tests {
         std::fs::write(ctx.pixi_dir().join("pixi.toml"), other).unwrap();
         std::fs::write(crate::abi::conda_prefix(&ctx.pixi_dir()).join("solved.toml"), other).unwrap();
 
-        ctx.sync(&ctx.lock_env().unwrap(), "prog", Provenance::Scratch, &spec(r#"{"lang":"py"}"#), false, &inputs).unwrap();
+        ctx.sync(&ctx.lock_env().unwrap(), "prog", Provenance::Scratch, &spec(r#"{"lang":"py"}"#), false, &inputs, false).unwrap();
         assert_eq!(solved_manifest(&ctx), rendered, "the unchanged world must not fast-path onto another manifest");
     }
 
@@ -1927,7 +2064,7 @@ mod tests {
         let support = support();
         let channels = crate::pixi::default_channels();
         let inputs = SolveInputs { lang_support: &support, pixi_bin: &pixi, platform: "linux-64", channels: &channels };
-        let err = other.sync(&other.lock_env().unwrap(), "prog", Provenance::Scratch, &spec(r#"{"lang":"py"}"#), false, &inputs).unwrap_err();
+        let err = other.sync(&other.lock_env().unwrap(), "prog", Provenance::Scratch, &spec(r#"{"lang":"py"}"#), false, &inputs, false).unwrap_err();
         assert!(err.to_string().contains("belong to different environments"), "{err}");
         assert!(other.gather().unwrap().is_empty(), "a refused sync records no spec");
         assert_eq!(std::fs::read_to_string(shared.join("pixi.toml")).unwrap(), "keep\n");
@@ -1942,7 +2079,7 @@ mod tests {
         let support = support();
         let channels = crate::pixi::default_channels();
         let inputs = SolveInputs { lang_support: &support, pixi_bin: &pixi, platform: "linux-64", channels: &channels };
-        let err = ctx.sync(&ctx.lock_env().unwrap(), "prog", Provenance::Scratch, &spec(r#"{"lang":"py"}"#), false, &inputs).unwrap_err();
+        let err = ctx.sync(&ctx.lock_env().unwrap(), "prog", Provenance::Scratch, &spec(r#"{"lang":"py"}"#), false, &inputs, false).unwrap_err();
         assert!(err.to_string().contains("no environment id"), "{err}");
         assert!(ctx.gather().unwrap().is_empty());
         assert!(!ctx.pixi_dir().join("pixi.toml").exists());
@@ -1950,7 +2087,7 @@ mod tests {
         // Only the project's id: a store that was never this project's.
         adopted(&ctx);
         std::fs::remove_file(ctx.store_id_path()).unwrap();
-        assert!(ctx.sync(&ctx.lock_env().unwrap(), "prog", Provenance::Scratch, &spec(r#"{"lang":"py"}"#), false, &inputs).is_err());
+        assert!(ctx.sync(&ctx.lock_env().unwrap(), "prog", Provenance::Scratch, &spec(r#"{"lang":"py"}"#), false, &inputs, false).is_err());
         assert!(ctx.clean(&ctx.lock_env().unwrap(), &inputs).is_err());
         assert!(ctx.gather().unwrap().is_empty());
     }

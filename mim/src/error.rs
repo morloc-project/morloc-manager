@@ -1,7 +1,6 @@
-use std::fmt;
 use thiserror::Error;
 
-use crate::types::{ContainerEngine, Version};
+use crate::types::ContainerEngine;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ManagerError {
@@ -46,24 +45,16 @@ pub enum ManagerError {
     #[error("SELinux error: {0}")]
     SELinuxError(String),
 
-    #[error("Doctor found {0} error(s)")]
-    DoctorFailed(u32),
-}
+    #[error("Doctor found problems")]
+    DoctorFailed,
 
-impl fmt::Display for Version {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
-    }
-}
+    /// A command run in an environment exited with this status; its own
+    /// output said why, and mim exits with the same status.
+    #[error("the command exited with status {0}")]
+    ChildExited(i32),
 
-impl fmt::Display for ContainerEngine {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ContainerEngine::Docker => write!(f, "Docker"),
-            ContainerEngine::Podman => write!(f, "Podman"),
-            ContainerEngine::Apptainer => write!(f, "Apptainer"),
-        }
-    }
+    #[error("Error: an interactive shell requires a terminal (TTY).\nIf connecting over SSH, use: ssh -t <host> mim shell")]
+    NoTerminal,
 }
 
 pub type Result<T> = std::result::Result<T, ManagerError>;
@@ -74,5 +65,34 @@ pub type Result<T> = std::result::Result<T, ManagerError>;
 impl From<morloc_deps::error::DepsError> for ManagerError {
     fn from(e: morloc_deps::error::DepsError) -> Self {
         ManagerError::EnvError(e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_command_renders() {
+        let err = ManagerError::NoCommand;
+        assert!(err.to_string().contains("No command"));
+    }
+
+    #[test]
+    fn no_default_environment_suggests_new() {
+        let err = ManagerError::NoDefaultEnvironment;
+        assert!(err.to_string().contains("new"));
+    }
+
+    #[test]
+    fn config_permission_denied_mentions_permissions() {
+        let err = ManagerError::ConfigPermissionDenied("/etc/morloc/config.json".to_string());
+        assert!(err.to_string().contains("Permission"));
+    }
+
+    #[test]
+    fn freeze_error_renders() {
+        let err = ManagerError::FreezeError("tar error".to_string());
+        assert!(err.to_string().contains("Freeze failed"));
     }
 }

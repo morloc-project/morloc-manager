@@ -1,0 +1,67 @@
+==== -h
+Fetch curated example programs (the morloc-dungeon) for a morloc version
+
+Usage: mim demos [OPTIONS]
+
+Options:
+      --list
+          List the demos and their tags without downloading anything
+  -v, --verbose
+          Print container commands to stderr before executing
+      --json
+          Output machine-readable JSON instead of human-readable text
+      --tag <TAG>
+          Only demos carrying this tag (a single tag)
+      --morloc-version <MORLOC_VERSION>
+          morloc version to fetch demos for. Default: the active environment's
+          version, or the latest morloc release when not in an environment
+      --force
+          Overwrite the output directory if it already exists
+  -h, --help
+          Print help
+
+Examples:
+  mim demos                       # all demos for the active env's morloc (or
+  latest)
+  mim demos --list                # list without downloading
+  mim demos --tag rust-examples   # only the rust-examples group
+  mim demos --morloc-version 0.98.2
+
+Demos are extracted into examples-<tag>-<version>/ in the current directory.
+
+==== --help
+Fetch curated example programs (the morloc-dungeon) for a morloc version
+
+Usage: mim demos [OPTIONS]
+
+Options:
+      --list
+          List the demos and their tags without downloading anything
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+      --tag <TAG>
+          Only demos carrying this tag (a single tag)
+
+      --morloc-version <MORLOC_VERSION>
+          morloc version to fetch demos for. Default: the active environment's
+          version, or the latest morloc release when not in an environment
+
+      --force
+          Overwrite the output directory if it already exists
+
+  -h, --help
+          Print help
+
+Examples:
+  mim demos                       # all demos for the active env's morloc (or
+  latest)
+  mim demos --list                # list without downloading
+  mim demos --tag rust-examples   # only the rust-examples group
+  mim demos --morloc-version 0.98.2
+
+Demos are extracted into examples-<tag>-<version>/ in the current directory.

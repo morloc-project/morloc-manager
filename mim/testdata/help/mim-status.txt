@@ -1,0 +1,30 @@
+==== -h
+List running servers
+
+Usage: mim status [OPTIONS]
+
+Options:
+  -v, --verbose  Print container commands to stderr before executing
+      --json     Output machine-readable JSON instead of human-readable text
+  -h, --help     Print help
+
+Examples:
+  mim status
+
+==== --help
+List running servers
+
+Usage: mim status [OPTIONS]
+
+Options:
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+  -h, --help
+          Print help
+
+Examples:
+  mim status

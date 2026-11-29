@@ -1,0 +1,38 @@
+==== -h
+Usage: mim sync [OPTIONS] --name <NAME> --spec <SPEC>
+
+Options:
+      --name <NAME>  The key under which the spec is stored
+  -v, --verbose      Print container commands to stderr before executing
+      --json         Output machine-readable JSON instead of human-readable text
+      --spec <SPEC>  Path to the program's `envspec.json`
+      --root <ROOT>  Project root (the entry module's directory) against which
+                     local (filesystem-path) dependency paths are resolved
+      --installed    Record as an installed program, not a transient local build
+  -h, --help         Print help
+
+==== --help
+Usage: mim sync [OPTIONS] --name <NAME> --spec <SPEC>
+
+Options:
+      --name <NAME>
+          The key under which the spec is stored
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+      --spec <SPEC>
+          Path to the program's `envspec.json`
+
+      --root <ROOT>
+          Project root (the entry module's directory) against which local
+          (filesystem-path) dependency paths are resolved
+
+      --installed
+          Record as an installed program, not a transient local build
+
+  -h, --help
+          Print help

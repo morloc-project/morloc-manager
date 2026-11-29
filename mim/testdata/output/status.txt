@@ -1,0 +1,36 @@
+== servers: text
+Servers:
+  ENV              MODE         MODULES              URL                              STATUS
+  e                mcp+api      dna, rna             http://127.0.0.1:8080 (token)    running (podman)
+  n                mcp+api      dna, rna             http://127.0.0.1:8080 (token)    unknown (native, pid 7)
+== servers: json
+{
+  "containers": [
+    {
+      "name": "morloc-serve-u-e",
+      "env": "e",
+      "ports": "8080",
+      "status": "running (podman)",
+      "mode": "mcp+api",
+      "modules": "dna, rna",
+      "url": "http://127.0.0.1:8080 (token)"
+    },
+    {
+      "name": "morloc-serve-u-n",
+      "env": "n",
+      "ports": "8080",
+      "status": "unknown (native, pid 7)",
+      "mode": "mcp+api",
+      "modules": "dna, rna",
+      "url": "http://127.0.0.1:8080 (token)"
+    }
+  ]
+}
+
+== none: text
+No servers running. A serve started with sudo is visible only to sudo.
+== none: json
+{
+  "containers": []
+}
+

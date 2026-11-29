@@ -14,6 +14,7 @@
 //! to a container because no prebuilt compiler artifact is published for it.
 
 use std::path::Path;
+use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostProfile {
@@ -174,6 +175,16 @@ pub fn probe_host() -> HostProfile {
     // Only compute the (slightly costlier) FHS facts when they matter.
     let fhs_capable = is_nixos && nix_build_available() && unprivileged_userns_available();
     classify(os, arch, glibc_loader_present, is_nixos, fhs_capable)
+}
+
+pub(crate) fn which(name: &str) -> bool {
+    Command::new("which")
+        .arg(name)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 #[cfg(test)]

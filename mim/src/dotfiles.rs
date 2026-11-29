@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use crate::config as cfg;
 use crate::error::{ManagerError, Result};
 use crate::types::ContainerEngine;
+use crate::dotfiles;
 
 /// Manifest filename, at the root of the env state dir (`<data_dir>`).
 const MANIFEST_FILE: &str = "dotfiles.json";
@@ -82,9 +83,10 @@ pub fn read_manifest(data_dir: &Path) -> Option<DotfilesManifest> {
 /// user edited survive that retraction and are then overwritten only if the new
 /// source also provides them -- which is the documented behavior of the copy.
 pub fn apply(engine: Option<ContainerEngine>, data_dir: &Path, src: &str) -> Result<()> {
-    if !matches!(engine, Some(e) if e.is_oci()) {
-        return Err(not_supported());
-    }
+    crate::refusal::refuse(
+        engine.map_or(crate::refusal::Substrate::Native, crate::refusal::Substrate::of_engine),
+        crate::refusal::Setting::Dotfiles,
+    )?;
     let src_path = Path::new(src);
     if !src_path.is_dir() {
         return Err(ManagerError::EnvError(format!(
@@ -92,10 +94,43 @@ pub fn apply(engine: Option<ContainerEngine>, data_dir: &Path, src: &str) -> Res
             src_path.display()
         )));
     }
+    let canonical = fs::canonicalize(src_path)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| src.to_string());
+    // A source that cannot be read changes nothing.
+    let planned = plan_copy(data_dir, &canonical)?;
+    let pending = begin_pending(data_dir, Some(&canonical))?;
+    let copied = copy(data_dir, planned)?;
+    pending.end()?;
+    eprintln!(
+        "Copied {copied} dotfile(s) from {} into {}",
+        src_path.display(),
+        cfg::env_home_dir(data_dir).display()
+    );
+    Ok(())
+}
+
+/// A copy of a dotfiles directory, read and not yet made.
+struct Planned {
+    manifest: DotfilesManifest,
+    writes: Vec<(PathBuf, Vec<u8>)>,
+}
+
+fn plan_copy(data_dir: &Path, source: &str) -> Result<Planned> {
+    let home = cfg::env_home_dir(data_dir);
+    let mut manifest = DotfilesManifest { source: source.to_string(), ..Default::default() };
+    let mut writes = Vec::new();
+    plan(Path::new(source), &home, Path::new(""), &mut manifest, &mut writes)?;
+    Ok(Planned { manifest, writes })
+}
+
+/// Retract the previous copy, then make `planned` (ENV-6). Returns the number
+/// of files copied.
+fn copy(data_dir: &Path, planned: Planned) -> Result<usize> {
+    let Planned { mut manifest, writes } = planned;
     let home = cfg::ensure_env_home(data_dir);
-    // Retract the previous copy before laying down the new one; a file both sets
-    // provide is removed and rewritten, which is the same end state as an
-    // overwrite.
+    // A file both sets provide is removed and rewritten, which is the same end
+    // state as an overwrite.
     if read_manifest(data_dir).is_some() {
         let prior = forget(data_dir)?;
         // Files edited since the last copy survive the retraction. Say so: they
@@ -110,19 +145,70 @@ pub fn apply(engine: Option<ContainerEngine>, data_dir: &Path, src: &str) -> Res
             );
         }
     }
-    let canonical = fs::canonicalize(src_path)
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| src.to_string());
-    let mut manifest = DotfilesManifest { source: canonical, ..Default::default() };
-    copy_recording(src_path, &home, Path::new(""), &mut manifest)?;
+    // Only a directory this copy brings into being is recorded, so removal
+    // never prunes one that predates it.
+    manifest.dirs.retain(|d| !home.join(d).exists());
     cfg::write_config(&manifest_path(data_dir), &manifest)?;
-    eprintln!(
-        "Copied {} dotfile(s) from {} into {}",
-        manifest.files.len(),
-        src_path.display(),
-        home.display()
-    );
-    Ok(())
+    for dir in &manifest.dirs {
+        let dir = home.join(dir);
+        fs::create_dir_all(&dir)
+            .map_err(|e| ManagerError::EnvError(format!("cannot create {}: {e}", dir.display())))?;
+    }
+    for (to, bytes) in &writes {
+        let partial = partial_path(to);
+        fs::write(&partial, bytes)
+            .and_then(|()| fs::rename(&partial, to))
+            .map_err(|e| ManagerError::EnvError(format!("cannot write {}: {e}", to.display())))?;
+    }
+    Ok(writes.len())
+}
+
+/// Where a file is written before it is renamed into place.
+fn partial_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".mim-partial");
+    path.with_file_name(name)
+}
+
+const PENDING_FILE: &str = "dotfiles.pending.json";
+
+/// ENV-6: a dotfiles copy (`Some` source) or removal (`None`) is recorded
+/// before it starts, so that one which did not finish is reported.
+struct Pending(PathBuf);
+
+fn begin_pending(data_dir: &Path, source: Option<&str>) -> Result<Pending> {
+    let path = data_dir.join(PENDING_FILE);
+    cfg::write_config(&path, &source)?;
+    Ok(Pending(path))
+}
+
+impl Pending {
+    fn end(self) -> Result<()> {
+        fs::remove_file(&self.0)
+            .map_err(|e| ManagerError::EnvError(format!("cannot remove {}: {e}", self.0.display())))
+    }
+}
+
+/// Take back the recorded dotfiles copy, as `forget` does, recording the
+/// removal before it starts. Run again, it finishes one left part-way.
+pub fn remove(data_dir: &Path) -> Result<ForgetReport> {
+    let path = data_dir.join(PENDING_FILE);
+    if read_manifest(data_dir).is_none() && path.exists() {
+        Pending(path).end()?;
+        return Ok(ForgetReport { removed: 0, kept: Vec::new(), source: String::new() });
+    }
+    if read_manifest(data_dir).is_none() {
+        return forget(data_dir);
+    }
+    let pending = begin_pending(data_dir, None)?;
+    let report = forget(data_dir)?;
+    pending.end()?;
+    Ok(report)
+}
+
+/// A dotfiles copy (its source) or removal (`None`) that did not finish.
+pub fn pending(data_dir: &Path) -> Option<Option<String>> {
+    cfg::read_config(&data_dir.join(PENDING_FILE)).ok()
 }
 
 /// Take back a recorded dotfiles copy: remove every file still byte-identical to
@@ -157,6 +243,7 @@ pub fn forget(data_dir: &Path) -> Result<ForgetReport> {
             )));
         }
         let path = home.join(rel);
+        let _ = fs::remove_file(partial_path(&path));
         match fs::read(&path) {
             // Gone already: nothing to take back.
             Err(_) => {}
@@ -206,30 +293,24 @@ fn hex_sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-/// Copy `src` into `dst`, appending every file written and every directory
-/// created to `manifest`. `rel` is the path of `dst` relative to the home.
+/// Plan the copy of `src` into `dst`: every file it writes, with its bytes,
+/// into `writes` and `manifest`, and every directory it needs into
+/// `manifest`, parents first. `rel` is the path of `dst` relative to the home.
 ///
-/// Symlink handling matches the general-purpose copy this replaced: a symlink to
-/// a file is followed and its content copied; a symlink to a directory is
-/// skipped, since a dotfiles directory that links to `$HOME` would otherwise
-/// pull in the whole home (or cycle).
-fn copy_recording(
+/// A symlink to a file is followed and its content copied; a symlink to a
+/// directory is skipped, since a dotfiles directory that links to `$HOME` would
+/// otherwise pull in the whole home (or cycle).
+fn plan(
     src: &Path,
     dst: &Path,
     rel: &Path,
     manifest: &mut DotfilesManifest,
+    writes: &mut Vec<(PathBuf, Vec<u8>)>,
 ) -> Result<()> {
-    // Record the directory only when this copy is what brings it into being, so
-    // removal never prunes a directory that predates it.
-    if !dst.exists() {
-        if rel.as_os_str().is_empty() {
-            // The home itself is the environment's, not this copy's.
-        } else {
-            manifest.dirs.push(rel.to_string_lossy().into_owned());
-        }
+    // The home itself is the environment's, not this copy's.
+    if !rel.as_os_str().is_empty() {
+        manifest.dirs.push(rel.to_string_lossy().into_owned());
     }
-    fs::create_dir_all(dst)
-        .map_err(|e| ManagerError::EnvError(format!("cannot create {}: {e}", dst.display())))?;
     let entries = fs::read_dir(src)
         .map_err(|e| ManagerError::EnvError(format!("cannot read {}: {e}", src.display())))?;
     // Directory order is filesystem-defined; sort so a manifest is reproducible
@@ -246,25 +327,30 @@ fn copy_recording(
             continue;
         }
         if !is_symlink && from.is_dir() {
-            copy_recording(&from, &to, &child_rel, manifest)?;
+            plan(&from, &to, &child_rel, manifest, writes)?;
         } else {
             let bytes = fs::read(&from).map_err(|e| {
                 ManagerError::EnvError(format!("cannot read {}: {e}", from.display()))
-            })?;
-            fs::write(&to, &bytes).map_err(|e| {
-                ManagerError::EnvError(format!(
-                    "cannot copy {} -> {}: {e}",
-                    from.display(),
-                    to.display()
-                ))
             })?;
             manifest.files.push(DotfileEntry {
                 path: child_rel.to_string_lossy().into_owned(),
                 sha256: hex_sha256(&bytes),
             });
+            writes.push((to, bytes));
         }
     }
     Ok(())
+}
+
+/// Copy a user dotfiles directory into the environment's home (`<data_dir>/home`,
+/// the docker/podman shell `$HOME`), recording what was written so it can be
+/// removed again. Rejected on apptainer and native (see `dotfiles_not_supported`).
+pub(crate) fn apply_dotfiles(
+    engine: Option<ContainerEngine>,
+    data_dir: &std::path::Path,
+    src: &str,
+) -> Result<()> {
+    dotfiles::apply(engine, data_dir, src)
 }
 
 #[cfg(test)]
@@ -424,6 +510,57 @@ mod tests {
         );
     }
 
+    /// ENV-6: a copy or removal that did not finish is reported, and
+    /// finished by running it again.
+    #[test]
+    fn an_unfinished_copy_or_removal_is_finished_by_running_it_again() {
+        let (env, _src, home) = seeded();
+        assert_eq!(pending(env.path()), None, "a finished copy leaves nothing pending");
+        let next = tempfile::tempdir().unwrap();
+        fs::write(next.path().join(".vimrc"), b"set nu\n").unwrap();
+        let next_src = next.path().to_string_lossy().into_owned();
+        // Interrupted part-way: the old set partly retracted, a file half-written.
+        drop(begin_pending(env.path(), Some(&next_src)).unwrap());
+        fs::remove_file(home.join(".bashrc")).unwrap();
+        fs::write(home.join(".vimrc.mim-partial"), b"se").unwrap();
+        assert_eq!(pending(env.path()), Some(Some(next_src.clone())));
+        apply(Some(ContainerEngine::Podman), env.path(), &next_src).unwrap();
+        assert_eq!(fs::read(home.join(".vimrc")).unwrap(), b"set nu\n");
+        assert!(!home.join(".config/nvim/init.lua").exists(), "the old set is retracted");
+        assert_eq!(recorded_paths(&read_manifest(env.path()).unwrap()), [".vimrc".to_string()].into_iter().collect());
+        assert_eq!(pending(env.path()), None);
+
+        // A removal stopped after the files went, and one stopped before.
+        let pending_removal = begin_pending(env.path(), None).unwrap();
+        forget(env.path()).unwrap();
+        drop(pending_removal);
+        assert_eq!(pending(env.path()), Some(None));
+        remove(env.path()).unwrap();
+        assert_eq!(pending(env.path()), None);
+        apply(Some(ContainerEngine::Podman), env.path(), &next_src).unwrap();
+        drop(begin_pending(env.path(), None).unwrap());
+        remove(env.path()).unwrap();
+        assert!(!home.join(".vimrc").exists() && read_manifest(env.path()).is_none());
+        assert_eq!(pending(env.path()), None);
+    }
+
+    /// ENV-6: a copy whose source cannot be read changes nothing, and leaves
+    /// nothing to finish.
+    #[test]
+    fn a_copy_that_cannot_read_its_source_changes_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let (env, _src, home) = seeded();
+        let next = tempfile::tempdir().unwrap();
+        fs::write(next.path().join(".secret"), b"x").unwrap();
+        fs::set_permissions(next.path().join(".secret"), fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(next.path().join(".secret")).is_ok() {
+            return; // root reads anything
+        }
+        assert!(apply(Some(ContainerEngine::Podman), env.path(), &next.path().to_string_lossy()).is_err());
+        assert_eq!(pending(env.path()), None);
+        assert!(home.join(".bashrc").is_file() && read_manifest(env.path()).is_some());
+    }
+
     #[test]
     fn forget_without_a_manifest_is_an_honest_error() {
         let env = tempfile::tempdir().unwrap();
@@ -484,5 +621,14 @@ mod tests {
         let err = apply(Some(ContainerEngine::Podman), env.path(), "/no/such/dotfiles")
             .unwrap_err();
         assert!(err.to_string().contains("not a directory"), "got: {err}");
+    }
+
+    #[test]
+    fn apply_dotfiles_rejects_non_oci() {
+        // The engine gate fires before any filesystem check, so bogus paths are
+        // fine here: native (None) and apptainer both reject.
+        let d = std::path::Path::new("/nonexistent");
+        assert!(apply_dotfiles(None, d, "/whatever").is_err());
+        assert!(apply_dotfiles(Some(ContainerEngine::Apptainer), d, "/whatever").is_err());
     }
 }

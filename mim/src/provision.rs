@@ -16,11 +16,12 @@ use std::process::{Command, Stdio};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use morloc_deps::version::{ENVSPEC_MIN_VERSION, ENVSPEC_VERSION, LANG_SCHEMA_MAJOR, MANIFEST_SCHEMA};
+use morloc_deps::version::{ENVSPEC_MIN_VERSION, ENVSPEC_VERSION, ENV_MAJOR, LANG_SCHEMA_MAJOR, MANIFEST_SCHEMA};
 
 use crate::config;
 use crate::error::{ManagerError, Result};
 use crate::types::Scope;
+use crate::types::EnvironmentConfig;
 
 /// GitHub release download base for the morloc project.
 const RELEASE_BASE: &str = "https://github.com/morloc-project/morloc/releases/download";
@@ -63,6 +64,10 @@ pub struct MorlocVersions {
     pub envspec_version: u32,
     /// `morloc lang-support` schema version (semver "MAJOR.MINOR").
     pub lang_support_schema: String,
+    /// The shared environment-variable contract (semver "MAJOR.MINOR"); absent
+    /// from a compiler that predates it.
+    #[serde(default)]
+    pub env_version: Option<String>,
 }
 
 impl MorlocVersions {
@@ -109,6 +114,17 @@ impl MorlocVersions {
                 &self.lang_support_schema,
                 &format!("{LANG_SCHEMA_MAJOR}.x"),
                 lang_major > LANG_SCHEMA_MAJOR,
+            );
+        }
+        // IFC-11: a compiler that reports no env_version predates the contract.
+        let env = self.env_version.as_deref().unwrap_or("none");
+        let env_major = self.env_version.as_deref().and_then(|v| v.split('.').next()?.parse::<u32>().ok());
+        if env_major != Some(ENV_MAJOR) {
+            return refuse(
+                "environment-variable contract env_version",
+                env,
+                &format!("{ENV_MAJOR}.x"),
+                env_major.is_some_and(|m| m > ENV_MAJOR),
             );
         }
         Ok(())
@@ -501,7 +517,7 @@ pub fn mim_release_tag() -> String {
 }
 
 /// The `mim` binary within a runtime-bin dir (an in-container staging dir). The
-/// container build hook (MORLOC_BUILD_HOOK) points at this in-image path.
+/// container build hook (_MORLOC_BUILD_HOOK) points at this in-image path.
 pub fn runtime_mim_bin(dir: &Path) -> PathBuf {
     dir.join("mim")
 }
@@ -535,7 +551,7 @@ fn running_mim() -> Result<PathBuf> {
 /// download. (The native-run hook uses [`mim_agent_for_host`], which does NOT
 /// validate: there the override is only a value handed to the compiler.)
 fn mim_env_override_for_staging() -> Result<Option<PathBuf>> {
-    match std::env::var("MORLOC_MIM_ENV") {
+    match std::env::var(crate::envvars::MIM_ENV) {
         Ok(p) if !p.is_empty() => {
             let path = PathBuf::from(&p);
             if path.is_file() {
@@ -551,7 +567,7 @@ fn mim_env_override_for_staging() -> Result<Option<PathBuf>> {
 }
 
 /// The in-environment dependency agent for a NATIVE env: the executable the build
-/// hook names (`MORLOC_BUILD_HOOK`, run as `mim sync ...`). Returns the
+/// hook names (`_MORLOC_BUILD_HOOK`, run as `mim sync ...`). Returns the
 /// `MORLOC_MIM_ENV` override verbatim if set, else the running mim.
 ///
 /// This does NOT validate the override's existence: the hook is only a value
@@ -560,7 +576,7 @@ fn mim_env_override_for_staging() -> Result<Option<PathBuf>> {
 /// native commands (`run -- ls`) that never provision dependencies. A bad override
 /// is still surfaced -- by `doctor` and by `morloc make` itself.
 pub fn mim_agent_for_host(_scope: Scope) -> Result<PathBuf> {
-    if let Some(p) = std::env::var_os("MORLOC_MIM_ENV").filter(|p| !p.is_empty()) {
+    if let Some(p) = std::env::var_os(crate::envvars::MIM_ENV).filter(|p| !p.is_empty()) {
         return Ok(PathBuf::from(p));
     }
     running_mim()
@@ -732,12 +748,21 @@ fn download_mim(trust: &Trust, triple: &str, dest: &Path) -> Result<()> {
 
 /// Copy a `mim` agent binary into a runtime-bin dir (an in-container staging dir)
 /// and set its exec bit, so an in-container `morloc make` runs it via
-/// MORLOC_BUILD_HOOK. (`copy_file` follows a symlink, so a dev-staged symlink
-/// copies the real binary in.)
+/// _MORLOC_BUILD_HOOK. (`copy_file` follows a symlink, so a dev-staged symlink
+/// copies the real binary in.) The new binary is renamed over the old one, so
+/// an agent a container is running keeps its own file.
 pub fn stage_mim_agent(src: &Path, runtime_bin_dir: &Path) -> Result<()> {
     let dest = runtime_mim_bin(runtime_bin_dir);
-    copy_file(src, &dest)?;
-    make_executable(&dest)
+    let staging = runtime_bin_dir.join(format!(".mim.staging.{}", std::process::id()));
+    let staged = copy_file(src, &staging).and_then(|()| make_executable(&staging)).and_then(|()| {
+        std::fs::rename(&staging, &dest).map_err(|e| {
+            ManagerError::EnvError(format!("cannot move {} into place: {e}", dest.display()))
+        })
+    });
+    if staged.is_err() {
+        let _ = std::fs::remove_file(&staging);
+    }
+    staged
 }
 
 /// The Rust workspace source within a provisioned runtime store; this is
@@ -897,7 +922,7 @@ fn pixi_triple(os: &str, arch: &str) -> Option<&'static str> {
     }
 }
 
-/// Ensure a pinned pixi binary is available and return its path. `$MORLOC_PIXI`
+/// Ensure a pinned pixi binary is available and return its path. `$_MORLOC_PIXI`
 /// overrides (dev/testing); otherwise a per-user copy is downloaded once into
 /// `<data_dir>/bin/pixi` and reused. This makes the conda solve self-contained --
 /// the host does not need pixi installed.
@@ -912,7 +937,7 @@ fn host_pixi_current(bin_dir: &Path) -> bool {
 }
 
 pub fn provision_pixi(trust: &Trust, scope: Scope) -> Result<PathBuf> {
-    if let Ok(p) = std::env::var("MORLOC_PIXI") {
+    if let Ok(p) = std::env::var(crate::envvars::PIXI) {
         if !p.is_empty() {
             return Ok(PathBuf::from(p));
         }
@@ -1092,7 +1117,7 @@ pub fn stage_runtime(trust: &Trust, scope: Scope, triple: &str, src: &Path, dest
     make_executable(&morloc_dest)?;
     // Stage the mim binary into the image alongside the compiler as the
     // in-environment dependency agent: an in-container `morloc make` runs it via
-    // MORLOC_BUILD_HOOK (`mim sync ...`). The staged binary must match the
+    // _MORLOC_BUILD_HOOK (`mim sync ...`). The staged binary must match the
     // CONTAINER's platform, not the host's, so a macOS host building a Linux image
     // stages the Linux mim -- `mim_for_triple` returns the running mim when the
     // triples match and downloads the matching release binary otherwise.
@@ -1107,6 +1132,79 @@ pub fn stage_runtime(trust: &Trust, scope: Scope, triple: &str, src: &Path, dest
     }
     copy_dir_excluding(&runtime_src, &runtime_src_dir(dest), &["target"], false)?;
     Ok(())
+}
+
+/// Whether a requested version specifier means "track the latest release".
+pub(crate) fn is_latest_spec(v: &str) -> bool {
+    v.trim().eq_ignore_ascii_case("latest")
+}
+
+/// Strip a leading `v`/`V` release-tag prefix (and surrounding whitespace), e.g.
+/// "v0.98.1" -> "0.98.1".
+pub(crate) fn strip_v_prefix(v: &str) -> &str {
+    v.trim().trim_start_matches(['v', 'V'])
+}
+
+/// The provision tag that keeps an environment at its currently recorded morloc
+/// version: `Some("<version>")`, or `None` if the env has no recorded version
+/// (a legacy or `--no-init` env). Callers that must not move the version use
+/// `require_current_version`.
+pub(crate) fn current_version_tag(ec: &EnvironmentConfig) -> Option<String> {
+    ec.morloc_version.as_ref().map(|v| v.to_string())
+}
+
+/// The recorded morloc version an operation must keep, or an error when the env
+/// has none. Used by the keep-current verbs (`update` with no version flag,
+/// `modify`) so a version-less env is rejected rather than silently bumped to
+/// latest.
+pub(crate) fn require_current_version(ec: &EnvironmentConfig, env_name: &str) -> Result<String> {
+    current_version_tag(ec).ok_or_else(|| ManagerError::EnvError(format!(
+        "environment '{env_name}' has no usable morloc version. Set one with \
+         `mim update --env {env_name} --latest`. If this was a dev \
+         environment created by an older mim, recreate it with \
+         `mim new --dev <source>`."
+    )))
+}
+
+/// Resolve the target compiler version of an update to a concrete numeric
+/// string. `requested` follows `Cmd::Update`'s policy: `None` = --latest,
+/// which, like the rebuild it gates, means `$MORLOC_RELEASE_TAG` or else the
+/// newest release; `Some(v)` = an explicit target or the env's recorded
+/// version. A literal "latest" is resolved via the release manifest (a
+/// read-only network fetch); an explicit/recorded version needs no network.
+pub(crate) fn resolve_target_version(trust: &Trust, requested: &Option<String>) -> Result<String> {
+    match requested {
+        Some(v) if !is_latest_spec(v) => Ok(strip_v_prefix(v).to_string()),
+        _ => {
+            let spec = requested.clone().unwrap_or_else(resolve_release_tag);
+            let tag = resolve_tag(trust, &spec)?;
+            Ok(fetch_manifest(trust, &tag)?.version)
+        }
+    }
+}
+
+/// The concrete stdlib/library base version for a dev env: a specific requested
+/// version verbatim (v-stripped), else the newest release tag resolved to a
+/// version number (no download -- only the tag is fetched).
+pub(crate) fn resolve_stdlib_version(trust: &Trust, requested: Option<&str>) -> Result<String> {
+    match requested {
+        Some(v) if !is_latest_spec(v) => Ok(strip_v_prefix(v).to_string()),
+        _ => {
+            let tag = resolve_tag(trust, &resolve_release_tag())?;
+            Ok(strip_v_prefix(&tag).to_string())
+        }
+    }
+}
+
+/// The release tag to provision the morloc runtime from: `$MORLOC_RELEASE_TAG`
+/// if set (e.g. "dev" or "v0.98.3"), else "latest" (resolved by following GitHub's
+/// releases/latest redirect). mim is self-bootstrapping -- it downloads the compiler +
+/// Rust source (init builds the runtime) rather than requiring a host morloc install.
+pub(crate) fn resolve_release_tag() -> String {
+    std::env::var(crate::envvars::RELEASE_TAG)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "latest".to_string())
 }
 
 #[cfg(test)]
@@ -1145,7 +1243,8 @@ mod tests {
     fn a_download_for_an_environment_trusts_its_bundle() {
         let tmp = tempfile::tempdir().unwrap();
         config::test_roots::set(tmp.path());
-        let host = crate::cert::host_bundle_path(Scope::Local, "e");
+        crate::test_fixtures::give_id(Scope::Local, "e");
+        let host = crate::cert::host_bundle_path(Scope::Local, "e").unwrap();
         std::fs::create_dir_all(host.parent().unwrap()).unwrap();
         std::fs::write(&host, "x").unwrap();
         assert_eq!(Trust::for_env(Scope::Local, "e"), Trust::Bundle(host));
@@ -1176,6 +1275,26 @@ mod tests {
         assert!(offenders.is_empty(), "{offenders:?}");
     }
     use super::*;
+
+    /// Staging an agent over one a running container may be executing never
+    /// writes into that file: the new one replaces it whole, so the running
+    /// one keeps its own.
+    #[test]
+    fn staging_an_agent_replaces_the_old_file_rather_than_writing_into_it() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("mim-new");
+        std::fs::write(&src, "new agent").unwrap();
+        let bin = dir.path().join("dev-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let dest = runtime_mim_bin(&bin);
+        std::fs::write(&dest, "old agent").unwrap();
+        let before = std::fs::metadata(&dest).unwrap().ino();
+        stage_mim_agent(&src, &bin).unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "new agent");
+        assert_ne!(std::fs::metadata(&dest).unwrap().ino(), before, "the agent was written in place");
+        assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 1, "a staging file was left behind");
+    }
 
     /// Two links to one directory each get its content; only a link back into
     /// a directory being copied (a cycle) is skipped.
@@ -1280,7 +1399,8 @@ mod tests {
         "morloc_version": "0.98.3",
         "abi_version": 1,
         "envspec_version": 2,
-        "lang_support_schema": "1.0"
+        "lang_support_schema": "1.0",
+        "env_version": "1.0"
       },
       "triples": {
         "linux-x86_64": {
@@ -1302,6 +1422,7 @@ mod tests {
             abi_version: 1,
             envspec_version: envspec,
             lang_support_schema: lang.to_string(),
+            env_version: Some(morloc_deps::version::env_version()),
         };
         let cur = ENVSPEC_VERSION;
         let major = LANG_SCHEMA_MAJOR;
@@ -1316,6 +1437,38 @@ mod tests {
         assert!(lang_old.contains("newer morloc release"), "{lang_old}");
         let lang_new = v(cur, &format!("{}.0", major + 1)).check_supported().unwrap_err().to_string();
         assert!(lang_new.contains("upgrade mim"), "{lang_new}");
+    }
+
+    /// IFC-11: a compiler without env_version, or with another MAJOR, is
+    /// refused naming the boundary; another MINOR is accepted.
+    #[test]
+    fn the_gate_refuses_a_compiler_of_another_environment_contract() {
+        let v = |env: Option<&str>| MorlocVersions {
+            morloc_version: "0.99.0".to_string(),
+            abi_version: 1,
+            envspec_version: ENVSPEC_VERSION,
+            lang_support_schema: format!("{LANG_SCHEMA_MAJOR}.0"),
+            env_version: env.map(str::to_string),
+        };
+        assert!(v(Some(&format!("{ENV_MAJOR}.0"))).check_supported().is_ok());
+        assert!(v(Some(&format!("{ENV_MAJOR}.7"))).check_supported().is_ok());
+        let missing = v(None).check_supported().unwrap_err().to_string();
+        assert!(missing.contains("environment-variable contract") && missing.contains("newer morloc"), "{missing}");
+        let newer = v(Some(&format!("{}.0", ENV_MAJOR + 1))).check_supported().unwrap_err().to_string();
+        assert!(newer.contains("upgrade mim"), "{newer}");
+        let older = v(Some(&format!("{}.3", ENV_MAJOR - 1))).check_supported().unwrap_err().to_string();
+        assert!(older.contains("newer morloc"), "{older}");
+        assert!(v(Some("one")).check_supported().is_err());
+    }
+
+    /// IFC-11: a release manifest whose versions lack env_version is refused.
+    #[test]
+    fn a_release_without_an_environment_contract_is_refused() {
+        let j = r#"{"schema":2,"version":"9.9.9","runtime_src":"x",
+          "versions":{"morloc_version":"9","abi_version":1,"envspec_version":2,"lang_support_schema":"1.0"},
+          "triples":{},"sha256":{}}"#;
+        let e = ReleaseManifest::from_json(j).unwrap_err().to_string();
+        assert!(e.contains("environment-variable contract"), "{e}");
     }
 
     /// The foreign-platform mim cache is keyed by the tag it is downloaded from.
@@ -1343,7 +1496,7 @@ mod tests {
     #[test]
     fn a_manifest_schema_other_than_this_mims_is_refused() {
         let older = r#"{"schema":1,"version":"0.112.0","rust_src":"morloc-rust-src.tar.gz",
-          "versions":{"morloc_version":"0.112.0","abi_version":1,"envspec_version":2,"lang_support_schema":"1.0"},
+          "versions":{"morloc_version":"0.112.0","abi_version":1,"envspec_version":2,"lang_support_schema":"1.0","env_version":"1.0"},
           "triples":{},"sha256":{}}"#;
         let e = ReleaseManifest::from_json(older).unwrap_err().to_string();
         assert!(e.contains("schema 1 is older") && e.contains("newer morloc release"), "{e}");
@@ -1355,7 +1508,7 @@ mod tests {
     #[test]
     fn rejects_future_schema() {
         let j = r#"{"schema":999,"version":"9.9.9","runtime_src":"x",
-          "versions":{"morloc_version":"9","abi_version":1,"envspec_version":2,"lang_support_schema":"1.0"},
+          "versions":{"morloc_version":"9","abi_version":1,"envspec_version":2,"lang_support_schema":"1.0","env_version":"1.0"},
           "triples":{},"sha256":{}}"#;
         assert!(ReleaseManifest::from_json(j).is_err());
     }
@@ -1365,7 +1518,7 @@ mod tests {
         // A release whose envspec_version exceeds what this mim supports is refused
         // at manifest-parse (install) time with an actionable message.
         let j = r#"{"schema":2,"version":"9.9.9","runtime_src":"x",
-          "versions":{"morloc_version":"9","abi_version":1,"envspec_version":4,"lang_support_schema":"1.0"},
+          "versions":{"morloc_version":"9","abi_version":1,"envspec_version":4,"lang_support_schema":"1.0","env_version":"1.0"},
           "triples":{},"sha256":{}}"#;
         assert!(ReleaseManifest::from_json(j).is_err());
         // A newer lang-support MAJOR is likewise refused.
@@ -1408,7 +1561,7 @@ mod tests {
     #[test]
     fn runtimes_dir_is_keyed_on_version_and_triple() {
         let d = runtimes_dir(Scope::Local, "0.98.3", "linux-x86_64");
-        assert!(d.ends_with("morloc/runtimes/0.98.3/linux-x86_64"));
+        assert_eq!(d, crate::config::data_dir(Scope::Local).join("runtimes/0.98.3/linux-x86_64"));
         // Two triples of one version never share a compiler binary.
         assert_ne!(d, runtimes_dir(Scope::Local, "0.98.3", "linux-arm64"));
     }
@@ -1458,7 +1611,7 @@ mod tests {
 
     #[test]
     fn manifest_requires_sha256() {
-        let vers = r#""versions":{"morloc_version":"1","abi_version":1,"envspec_version":2,"lang_support_schema":"1.0"}"#;
+        let vers = r#""versions":{"morloc_version":"1","abi_version":1,"envspec_version":2,"lang_support_schema":"1.0","env_version":"1.0"}"#;
         let j = format!(
             r#"{{"schema":2,"version":"1.0.0","runtime_src":"r",{vers},"triples":{{}},
           "sha256":{{"morloc-linux-x86_64":"abc123"}}}}"#
@@ -1480,7 +1633,7 @@ mod tests {
         // All MORLOC_MIM_ENV assertions live in ONE test: it mutates the process
         // env, and no other test reads that var, so keeping them serial here avoids
         // the parallel-test env race. The original value is saved and restored.
-        let key = "MORLOC_MIM_ENV";
+        let key = crate::envvars::MIM_ENV;
         let saved = std::env::var_os(key);
 
         // Unset: no staging override; the native hook falls back to the running

@@ -5,7 +5,7 @@ Intent: proposed
 Code: conforms 2026-11-15
 
 Inside an environment, `morloc make` runs
-`$MORLOC_BUILD_HOOK sync --name <key> --spec envspec.json --root <dir>
+`$_MORLOC_BUILD_HOOK sync --name <key> --spec envspec.json --root <dir>
 [--installed]` before compiling pools. Exit 0 means the toolchain now
 satisfies the spec; any other status fails the build. The hook writes only
 to standard error.
@@ -42,8 +42,7 @@ program's local packages, the solve, the binding build and the snapshot
 sweep. The manager holds it around its own solves only, never across a
 build, which takes it through the hook. A lock is taken on the file the
 store holds when it is granted: a waiter whose file was replaced (the
-environment removed or renamed, and another made in its place) locks the
-current one. Only the manager creates a store. Model: tla/EnvWorld.tla
+environment removed, and another made in its place) locks the current one. Only the manager creates a store. Model: tla/EnvWorld.tla
 (no_manager_lock, write_before_check).
 
 ### DEP-5 A failed solve leaves the recorded requirements as they were
@@ -104,7 +103,7 @@ the copy. Snapshots no installed program references are reclaimed.
 ### DEP-10 An immutable environment refuses any change to its world
 Intent: ruled 2026-11-15
 Code: deviates F86
-Tests: a_sync_says_whether_it_would_change_the_world
+Tests: a_sync_says_whether_it_would_change_the_world, a_frozen_sync_installs_nothing
 
 In an environment marked immutable (a running server, a frozen image), a
 sync that would change the world or rebuild a binding fails before writing
@@ -115,12 +114,12 @@ Intent: ruled 2026-11-04
 Code: conforms 2026-11-04
 Tests: the_hook_store_is_the_environments_not_the_states, a_hook_without_the_store_marker_refuses, a_hook_whose_store_is_gone_refuses_and_creates_nothing, managed_launches_name_the_environments_store
 
-Every managed process carries `MORLOC_ENV_STORE`, the environment's store
+Every managed process carries `_MORLOC_ENV_STORE`, the environment's store
 as that process sees it. The build hook reads its specs, pins and lock from
 it, never from `MORLOC_STATE`, so a build under another state changes the
 environment's world and no other. A hook started without it, or whose
-store does not exist (the environment was renamed or removed since the
-process started), refuses before writing anything. Model: tla/EnvWorld.tla
+store does not exist (the environment was removed since the process
+started), refuses before writing anything. Model: tla/EnvWorld.tla
 (state_store).
 
 ### DEP-12 A store is never solved into another environment's project
@@ -144,4 +143,4 @@ scratch build under its program name qualified by a digest of that state's
 canonical path, even with `--installed`. The state is the compiler's:
 `MORLOC_STATE`, else `MORLOC_HOME`, else `$HOME/.local/share/morloc`. It never replaces a program installed in
 the environment, it does not replace that program's scratch builds, and
-`clean --uninstalled` drops it.
+`clean --uninstalled` drops it. A launch's state is its environment's store (RUN-8).

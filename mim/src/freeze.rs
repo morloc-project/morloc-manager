@@ -31,11 +31,11 @@ pub const DEPLOY_HTTP_PORT: u16 = 8080;
 /// An environment that exposed nothing still freezes: the image is then a
 /// command line rather than a server, which is a real use and better than
 /// inventing a default command that would publish whatever was installed.
-fn spec_from_exposure(ex: &ViewSet) -> Option<crate::ServeSpec> {
+fn spec_from_exposure(ex: &ViewSet) -> Option<crate::serve::plan::ServeSpec> {
     if ex.is_empty() {
         return None;
     }
-    Some(crate::ServeSpec::new(
+    Some(crate::serve::plan::ServeSpec::new(
         ex.mcp.clone(),
         ex.api.clone(),
         ex.eval.as_ref().map(|e| e.allow.join(",")),
@@ -128,7 +128,7 @@ pub fn freeze_environment(
     let modules = scan_modules(&format!("{v_data_dir}/fdb"))?;
     let programs = scan_programs(&format!("{v_data_dir}/exe"));
     let exposure = config::read_views(scope, env_name)?;
-    crate::check_eval_allow(&exposure)?;
+    crate::serve::plan::check_eval_allow(&exposure)?;
     if flavor == Flavor::Slim {
         if let Some(eval) = &exposure.eval {
             return Err(ManagerError::FreezeError(format!(
@@ -146,8 +146,7 @@ pub fn freeze_environment(
     // them probes an empty directory. HOME is under the state mount too, and is
     // created host-side so a program touching it does not hit ENOENT.
     let _ = config::ensure_env_home(v_data_dir);
-    let (bind_mounts, volumes) = crate::base_mounts(v_data_dir);
-    crate::serve::validate_programs(engine, env_image, platform, &programs, bind_mounts, volumes, verbose)?;
+    crate::serve::validate_programs(engine, env_image, platform, &programs, Some(v_data_dir), verbose)?;
 
     let paths = frozen_paths(Path::new(v_data_dir))?;
     for rel in &paths {
@@ -248,7 +247,7 @@ pub fn freeze_environment(
     if flavor == Flavor::Slim {
         check_linkage(engine, tag, platform, verbose)?;
     }
-    crate::serve::validate_programs(engine, tag, platform, &programs, Vec::new(), Vec::new(), verbose)?;
+    crate::serve::validate_programs(engine, tag, platform, &programs, None, verbose)?;
     if let Some(path) = save_to {
         eprintln!("Saving {tag} to {path}...");
         crate::container::save_image(engine, tag, path)
@@ -654,11 +653,11 @@ fn sh_word(s: &str) -> String {
 /// operator's exposure decision, but it can see that eval runs expressions the
 /// caller writes rather than the functions the author exported, and that one
 /// call can rebuild a pool. An operator who wants it open sets
-/// MORLOC_EVAL_ALLOW_NO_AUTH.
+/// MORLOC_EVAL_AUTH=off.
 fn deploy_command(exposure: &ViewSet) -> Vec<String> {
     match spec_from_exposure(exposure) {
-        Some(spec) => crate::build_router_command(
-            crate::serve::CONTAINER_MORLOC_STATE,
+        Some(spec) => crate::serve::plan::build_router_command(
+            crate::paths::CONTAINER_MORLOC_STATE,
             DEPLOY_HTTP_PORT,
             "0.0.0.0",
             &spec,
@@ -860,8 +859,8 @@ fn write_prune_lists(v_data_dir: &Path, context: &Path) -> Result<morloc_deps::p
 /// on them reports that library missing whether or not anything is wrong.
 /// LD_LIBRARY_PATH is what the nexus exports to pools at run time.
 fn linkage_check_script() -> String {
-    let mh = crate::serve::CONTAINER_MORLOC_HOME;
-    let state = crate::serve::CONTAINER_MORLOC_STATE;
+    let mh = crate::paths::CONTAINER_MORLOC_HOME;
+    let state = crate::paths::CONTAINER_MORLOC_STATE;
     format!(
         "export LD_LIBRARY_PATH={mh}/lib; \
          for f in {mh}/bin/morloc-nexus {mh}/lib/libmorloc.so $(find {state}/exe -name 'pool-*.out'); do \
@@ -930,14 +929,14 @@ fn deploy_labels(
         ),
         (
             "org.opencontainers.image.version".to_string(),
-            ver.show(),
+            ver.to_string(),
         ),
         (
             "org.opencontainers.image.title".to_string(),
             format!("morloc {env_name}"),
         ),
         ("morloc.environment".to_string(), env_name.to_string()),
-        ("morloc.version".to_string(), ver.show()),
+        ("morloc.version".to_string(), ver.to_string()),
         (
             "morloc.programs".to_string(),
             join(programs.iter().map(|p| p.name.clone()).collect()),

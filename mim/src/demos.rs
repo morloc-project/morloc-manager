@@ -28,7 +28,7 @@ const DEFAULT_DEMOS_BASE: &str =
     "https://github.com/morloc-dungeon/dungeon-master/releases";
 
 fn demos_base() -> String {
-    std::env::var("MORLOC_DEMOS_BASE").unwrap_or_else(|_| DEFAULT_DEMOS_BASE.to_string())
+    crate::envvars::var(crate::envvars::DEMOS_BASE).unwrap_or_else(|| DEFAULT_DEMOS_BASE.to_string())
 }
 
 fn asset_url(base: &str, version: &str, asset: &str) -> String {
@@ -86,7 +86,7 @@ fn resolve_target(trust: &Trust, morloc_version: Option<&str>) -> Result<(String
     // An active default environment pins the version.
     if let Ok((_, _, ec)) = environment::resolve_default_environment() {
         if let Some(v) = ec.morloc_version {
-            return Ok((v.show(), false));
+            return Ok((v.to_string(), false));
         }
     }
     // Not in an environment: default to the latest morloc release.
@@ -282,7 +282,7 @@ pub fn run(list: bool, tag: Option<String>, morloc_version: Option<String>, forc
 }
 
 fn ensure_tar() -> Result<()> {
-    if crate::which("tar") {
+    if crate::hostprobe::which("tar") {
         Ok(())
     } else {
         Err(ManagerError::EnvError(

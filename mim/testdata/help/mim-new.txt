@@ -1,0 +1,249 @@
+==== -h
+Build a new morloc environment
+
+Usage: mim new [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]  Environment name. Defaults to the requested morloc version
+          (`v0.90.0`), or `latest` when tracking the latest release
+
+Options:
+      --lang <LANG>
+          Language toolchain(s) to KEEP installed regardless of use: `lang` or
+          `lang@version` (e.g. --lang py@3.12 --lang r). Repeatable or
+          comma-separated. Optional -- any language a built module uses is
+          provisioned automatically on demand; pin one here only to keep it
+          installed even when no module needs it (a general toolchain)
+  -v, --verbose
+          Print container commands to stderr before executing
+      --json
+          Output machine-readable JSON instead of human-readable text
+      --morloc-version <MORLOC_VERSION>
+          morloc version to provision (e.g. 0.98.0). Omit for the latest release
+      --engine <ENGINE>
+          Backend/engine: podman, docker, apptainer, singularity, or none
+          (native)
+      --system-packages-file <SYSTEM_PACKAGES_FILE>
+          A file of apt packages to bake into the image, one per line. Container
+          backend only
+      --conda-packages-file <CONDA_PACKAGES_FILE>
+          A file of conda match-specs added to the pixi solve, one per line
+      --modules-file <MODULES_FILE>
+          A morloc-module pin file (`name hash` per line) deposited into the
+          environment. The compiler resolves imports against it on demand;
+          modules are NOT installed here. Repeatable
+      --no-default-modules
+          Do not fetch/deposit the default stdlib snapshot for this environment.
+          Use with `--modules-file` to supply your own base library instead
+      --dotfiles <DOTFILES>
+          Directory of dotfiles to copy into the environment's home (.bashrc,
+          .vimrc, .config/...). Docker/podman only
+      --mount-home <MOUNT_HOME>
+          Host directory to bind-mount as the environment's $HOME, created if
+          absent. Its contents live on the host, so they survive `mim rm` and
+          are shared with it in both directions. Every program run in the
+          environment gets full read/write access to that directory.
+          Docker/podman only; not combinable with --dotfiles
+      --shm-size <SIZE>
+          Shared memory (/dev/shm) given to the container, e.g. 2g, 512m
+          (default 2g). Morloc passes large values between languages through
+          shared memory, so size it for the biggest data a program handles.
+          Docker/podman only; apptainer and the native backend use the host's
+      --cert-bundle <CERT_BUNDLE>
+          Path to a corporate CA bundle (PEM/DER) to trust for this
+          environment's package fetches, for use behind a TLS-inspection
+          firewall. The certificates are validated and normalized; the file is
+          pointed at by SSL_CERT_FILE for host solves and baked into container
+          images
+      --base <BASE>
+          Container base image: `heavy` (ubuntu:24.04, default) or `light`
+          (debian:bookworm-slim). Container backends only
+      --arch <ARCH>
+          CPU architecture to build the container image for (default: this
+          machine's). `amd64` and `aarch64` are accepted spellings. A foreign
+          architecture builds and runs under the engine's emulation (Rosetta or
+          QEMU), which is slow but produces an image that deploys natively on
+          that architecture. Docker/podman only
+      --system
+          Create in system scope (requires root)
+      --set-default
+          Tag the new environment as the default (used when a command is given
+          no explicit --env), replacing any current default
+      --no-init
+          Skip provisioning + morloc init after creation
+      --wizard
+          Choose every setting through interactive prompts instead of taking the
+          defaults. Requires a terminal
+      --flagfile <FILE>
+          Install this file as the environment's env.flags.yaml: the engine
+          flags for its `build`, `run` and `start` phases, per engine. The file
+          is validated and copied whole. Container backends only
+  -x, --engine-arg <ENGINE_ARG>
+          One-shot engine flag for the image build, appended to env.flags.yaml
+          `build.<engine>` for this invocation only (repeatable; not persisted).
+          Container backends only
+  -h, --help
+          Print help (see more with '--help')
+
+Advanced:
+      --dev <DEV>            Create a DEV environment from a morloc source tree
+                             at this path: provision the tooling (a container
+                             image with a baked ghcup/stack/cargo toolchain,
+                             plus the pixi env) from the source's build files
+                             (no release download). The source is not mounted:
+                             build the compiler + runtime by running `mim shell`
+                             from inside the source tree. `--morloc-version`
+                             then sets the stdlib base only. Docker/podman +
+                             local scope only
+      --local-runtime <DIR>  Adopt a locally-built morloc runtime instead of a
+                             release. DIR must contain a `morloc` binary and a
+                             `runtime/` workspace source
+
+Examples:
+  mim new                                   # latest morloc, default backend
+  mim new foo --lang py@3.12
+  mim new bar --engine podman
+  mim new x86 --engine docker --arch x86_64 # an image for x86 deployment hosts
+  mim new --morloc-version 0.98.0           # names it `v0.98.0`
+  mim new --morloc-version 0.98.0 --set-default
+  mim new --wizard                          # prompt for every setting
+
+Without a name, the environment is named after the requested version (`v0.98.0`,
+or `latest`). Every setting has a default, so the bare command creates a usable
+environment; pass `--wizard` to be prompted for each one instead.
+
+==== --help
+Build a new morloc environment
+
+Usage: mim new [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]
+          Environment name. Defaults to the requested morloc version
+          (`v0.90.0`), or `latest` when tracking the latest release
+
+Options:
+      --lang <LANG>
+          Language toolchain(s) to KEEP installed regardless of use: `lang` or
+          `lang@version` (e.g. --lang py@3.12 --lang r). Repeatable or
+          comma-separated. Optional -- any language a built module uses is
+          provisioned automatically on demand; pin one here only to keep it
+          installed even when no module needs it (a general toolchain)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+      --morloc-version <MORLOC_VERSION>
+          morloc version to provision (e.g. 0.98.0). Omit for the latest release
+
+      --engine <ENGINE>
+          Backend/engine: podman, docker, apptainer, singularity, or none
+          (native)
+
+      --system-packages-file <SYSTEM_PACKAGES_FILE>
+          A file of apt packages to bake into the image, one per line. Container
+          backend only
+
+      --conda-packages-file <CONDA_PACKAGES_FILE>
+          A file of conda match-specs added to the pixi solve, one per line
+
+      --modules-file <MODULES_FILE>
+          A morloc-module pin file (`name hash` per line) deposited into the
+          environment. The compiler resolves imports against it on demand;
+          modules are NOT installed here. Repeatable
+
+      --no-default-modules
+          Do not fetch/deposit the default stdlib snapshot for this environment.
+          Use with `--modules-file` to supply your own base library instead
+
+      --dotfiles <DOTFILES>
+          Directory of dotfiles to copy into the environment's home (.bashrc,
+          .vimrc, .config/...). Docker/podman only
+
+      --mount-home <MOUNT_HOME>
+          Host directory to bind-mount as the environment's $HOME, created if
+          absent. Its contents live on the host, so they survive `mim rm` and
+          are shared with it in both directions. Every program run in the
+          environment gets full read/write access to that directory.
+          Docker/podman only; not combinable with --dotfiles
+
+      --shm-size <SIZE>
+          Shared memory (/dev/shm) given to the container, e.g. 2g, 512m
+          (default 2g). Morloc passes large values between languages through
+          shared memory, so size it for the biggest data a program handles.
+          Docker/podman only; apptainer and the native backend use the host's
+
+      --cert-bundle <CERT_BUNDLE>
+          Path to a corporate CA bundle (PEM/DER) to trust for this
+          environment's package fetches, for use behind a TLS-inspection
+          firewall. The certificates are validated and normalized; the file is
+          pointed at by SSL_CERT_FILE for host solves and baked into container
+          images
+
+      --base <BASE>
+          Container base image: `heavy` (ubuntu:24.04, default) or `light`
+          (debian:bookworm-slim). Container backends only
+
+      --arch <ARCH>
+          CPU architecture to build the container image for (default: this
+          machine's). `amd64` and `aarch64` are accepted spellings. A foreign
+          architecture builds and runs under the engine's emulation (Rosetta or
+          QEMU), which is slow but produces an image that deploys natively on
+          that architecture. Docker/podman only
+
+      --system
+          Create in system scope (requires root)
+
+      --set-default
+          Tag the new environment as the default (used when a command is given
+          no explicit --env), replacing any current default
+
+      --no-init
+          Skip provisioning + morloc init after creation
+
+      --wizard
+          Choose every setting through interactive prompts instead of taking the
+          defaults. Requires a terminal
+
+      --flagfile <FILE>
+          Install this file as the environment's env.flags.yaml: the engine
+          flags for its `build`, `run` and `start` phases, per engine. The file
+          is validated and copied whole. Container backends only
+
+  -x, --engine-arg <ENGINE_ARG>
+          One-shot engine flag for the image build, appended to env.flags.yaml
+          `build.<engine>` for this invocation only (repeatable; not persisted).
+          Container backends only
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Advanced:
+      --dev <DEV>
+          Create a DEV environment from a morloc source tree at this path:
+          provision the tooling (a container image with a baked
+          ghcup/stack/cargo toolchain, plus the pixi env) from the source's
+          build files (no release download). The source is not mounted: build
+          the compiler + runtime by running `mim shell` from inside the source
+          tree. `--morloc-version` then sets the stdlib base only. Docker/podman
+          + local scope only
+
+      --local-runtime <DIR>
+          Adopt a locally-built morloc runtime instead of a release. DIR must
+          contain a `morloc` binary and a `runtime/` workspace source
+
+Examples:
+  mim new                                   # latest morloc, default backend
+  mim new foo --lang py@3.12
+  mim new bar --engine podman
+  mim new x86 --engine docker --arch x86_64 # an image for x86 deployment hosts
+  mim new --morloc-version 0.98.0           # names it `v0.98.0`
+  mim new --morloc-version 0.98.0 --set-default
+  mim new --wizard                          # prompt for every setting
+
+Without a name, the environment is named after the requested version (`v0.98.0`,
+or `latest`). Every setting has a default, so the bare command creates a usable
+environment; pass `--wizard` to be prompted for each one instead.

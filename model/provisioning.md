@@ -21,7 +21,7 @@ never a warning.
 ### PROV-3 A release whose contracts this mim cannot read is refused at once
 Intent: proposed
 Code: conforms 2026-10-09
-Tests: the_gate_refuses_every_contract_version_the_parsers_reject, a_manifest_schema_other_than_this_mims_is_refused
+Tests: the_gate_refuses_every_contract_version_the_parsers_reject, a_manifest_schema_other_than_this_mims_is_refused, a_release_without_an_environment_contract_is_refused
 
 Before anything is installed, the manifest's own `schema` and each contract
 version in it are compared with what this mim reads. A version mim cannot read, newer or
@@ -96,3 +96,14 @@ Tests: generates_expected_dockerfile, the_slim_image_leaves_out_the_editors, edi
 The environment image installs vim and nano with morloc syntax files at
 their system paths. The files' contents are an input of the image under
 PROV-7. A slim deployment image carries neither.
+
+### PROV-11 An environment built before the current variable names is rebuilt before it launches
+Intent: proposed
+Code: conforms 2026-11-28
+Tests: v5_record_migrates_to_v6_marked_for_rebuild, an_environment_marked_for_rebuild_is_refused
+
+An environment record older than env schema v6 was built by a mim that
+predates the `_MORLOC_` names (IFC-11); its pinned compiler and staged agent
+would not see this mim's settings. Its migration marks it for rebuild, and
+`run`, `shell`, `start` and `freeze` refuse it, naming `mim update --env
+<name>`. A successful rebuild clears the mark.

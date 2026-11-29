@@ -1,0 +1,40 @@
+==== -h
+Add a module to one or more views
+
+Usage: mim view add [OPTIONS] --as <PROTOCOLS> <MODULE>
+
+Arguments:
+  <MODULE>  Installed module name
+
+Options:
+      --as <PROTOCOLS>  Adapters to appear in (comma-separated: mcp, api)
+  -v, --verbose         Print container commands to stderr before executing
+      --env <ENV>       Environment (default: the default environment)
+      --json            Output machine-readable JSON instead of human-readable
+                        text
+  -h, --help            Print help (see more with '--help')
+
+==== --help
+Add a module to one or more views
+
+Usage: mim view add [OPTIONS] --as <PROTOCOLS> <MODULE>
+
+Arguments:
+  <MODULE>
+          Installed module name
+
+Options:
+      --as <PROTOCOLS>
+          Adapters to appear in (comma-separated: mcp, api)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --env <ENV>
+          Environment (default: the default environment)
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+  -h, --help
+          Print help (see a summary with '-h')

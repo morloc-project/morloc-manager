@@ -1,0 +1,43 @@
+==== -h
+Stream logs from a running server
+
+Usage: mim logs [OPTIONS]
+
+Options:
+      --env <ENV>  Environment whose logs to stream (default: the only one
+                   serving)
+  -v, --verbose    Print container commands to stderr before executing
+  -f, --follow     Follow log output
+      --json       Output machine-readable JSON instead of human-readable text
+  -h, --help       Print help
+
+Examples:
+  mim logs              # logs from the only running server
+  mim logs --env myenv
+  mim logs -f --env myenv     # follow mode
+
+==== --help
+Stream logs from a running server
+
+Usage: mim logs [OPTIONS]
+
+Options:
+      --env <ENV>
+          Environment whose logs to stream (default: the only one serving)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+  -f, --follow
+          Follow log output
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+  -h, --help
+          Print help
+
+Examples:
+  mim logs              # logs from the only running server
+  mim logs --env myenv
+  mim logs -f --env myenv     # follow mode

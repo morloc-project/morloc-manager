@@ -1,0 +1,208 @@
+$ mim doctor --env n
+exit: 1
+--- stdout
+Environment: n (local)
+Backend:     native
+
+Prerequisites
+  [EE] Missing directories: lib, bin, opt, fdb, src/morloc/plane, exe
+       Run: mim run -- morloc init -f
+  [ok] All data files readable
+  [EE] native environment not materialized -- run: mim update --env n
+  [ok] environment data dir is writable
+  [!!] pixi not found (_MORLOC_PIXI unset and none provisioned) -- dependency solves must provision it
+
+Runtime
+  [EE] core runtime incomplete: missing libmorloc, morloc.h, morloc-nexus -- re-run: mim update
+  [!!] cannot inventory language stacks: no pixi.lock (env not solved; re-run: mim update)
+
+Versions
+  [--] native env not materialized -- no version info
+
+Dependencies
+  [!!] no pixi.lock -- environment not solved (re-run: mim update)
+  [!!] no materialization marker -- the last solve may not have completed; re-run: mim update
+
+Manifests
+  [!!] No exe/ directory found
+
+Deep checks
+  [--] Use --deep to check installed program launchers
+
+2 passed, 5 warnings, 3 errors
+--- stderr
+
+$ mim --json doctor --env n
+exit: 1
+--- stdout
+{
+  "environment": "n",
+  "scope": "local",
+  "backend": "native",
+  "checks": [
+    {
+      "category": "prerequisites",
+      "result": "error",
+      "message": "Missing directories: lib, bin, opt, fdb, src/morloc/plane, exe\n       Run: mim run -- morloc init -f"
+    },
+    {
+      "category": "prerequisites",
+      "result": "ok",
+      "message": "All data files readable"
+    },
+    {
+      "category": "prerequisites",
+      "result": "error",
+      "message": "native environment not materialized -- run: mim update --env n"
+    },
+    {
+      "category": "prerequisites",
+      "result": "ok",
+      "message": "environment data dir is writable"
+    },
+    {
+      "category": "prerequisites",
+      "result": "warning",
+      "message": "pixi not found (_MORLOC_PIXI unset and none provisioned) -- dependency solves must provision it"
+    },
+    {
+      "category": "runtime",
+      "result": "error",
+      "message": "core runtime incomplete: missing libmorloc, morloc.h, morloc-nexus -- re-run: mim update"
+    },
+    {
+      "category": "runtime",
+      "result": "warning",
+      "message": "cannot inventory language stacks: no pixi.lock (env not solved; re-run: mim update)"
+    },
+    {
+      "category": "versions",
+      "result": "skipped",
+      "message": "native env not materialized -- no version info"
+    },
+    {
+      "category": "dependencies",
+      "result": "warning",
+      "message": "no pixi.lock -- environment not solved (re-run: mim update)"
+    },
+    {
+      "category": "dependencies",
+      "result": "warning",
+      "message": "no materialization marker -- the last solve may not have completed; re-run: mim update"
+    },
+    {
+      "category": "manifests",
+      "result": "warning",
+      "message": "No exe/ directory found"
+    },
+    {
+      "category": "deep",
+      "result": "skipped",
+      "message": "Use --deep to check installed program launchers"
+    }
+  ],
+  "summary": {
+    "ok": 2,
+    "warnings": 5,
+    "errors": 3
+  }
+}
+--- stderr
+
+$ mim doctor --env c
+exit: 1
+--- stdout
+Environment: c (local)
+Engine:      podman
+
+Prerequisites
+  [EE] podman not found: No such file or directory (os error 2)
+  [EE] Base image docker.io/library/ubuntu:24.04 not found locally
+       Run: mim run -- morloc --version  (triggers pull)
+  [EE] Missing directories: runtime/lib, runtime/bin, runtime/opt, fdb, src/morloc/plane, exe
+       Run: mim run -- morloc init -f
+  [ok] All data files readable
+
+Manifests
+  [!!] No exe/ directory found
+
+Deep checks
+  [--] Use --deep to run container-side checks
+
+1 passed, 1 warnings, 3 errors
+--- stderr
+
+$ mim --json doctor --env c
+exit: 1
+--- stdout
+{
+  "environment": "c",
+  "scope": "local",
+  "engine": "podman",
+  "checks": [
+    {
+      "category": "prerequisites",
+      "result": "error",
+      "message": "podman not found: No such file or directory (os error 2)"
+    },
+    {
+      "category": "prerequisites",
+      "result": "error",
+      "message": "Base image docker.io/library/ubuntu:24.04 not found locally\n       Run: mim run -- morloc --version  (triggers pull)"
+    },
+    {
+      "category": "prerequisites",
+      "result": "error",
+      "message": "Missing directories: runtime/lib, runtime/bin, runtime/opt, fdb, src/morloc/plane, exe\n       Run: mim run -- morloc init -f"
+    },
+    {
+      "category": "prerequisites",
+      "result": "ok",
+      "message": "All data files readable"
+    },
+    {
+      "category": "manifests",
+      "result": "warning",
+      "message": "No exe/ directory found"
+    },
+    {
+      "category": "deep",
+      "result": "skipped",
+      "message": "Use --deep to run container-side checks"
+    }
+  ],
+  "summary": {
+    "ok": 1,
+    "warnings": 1,
+    "errors": 3
+  }
+}
+--- stderr
+
+$ mim doctor --env d --strict
+exit: 1
+--- stdout
+Environment: d (local)
+Engine:      docker
+
+Prerequisites
+  [EE] docker not found: No such file or directory (os error 2)
+  [EE] Base image docker.io/library/debian:12 not found locally
+       Run: mim run -- morloc --version  (triggers pull)
+  [!!] Corporate CA bundle /nonexistent/ca.pem is no longer readable; the environment keeps the certificates it was built with
+  [EE] Host home /nonexistent/home is mounted as $HOME but is missing
+       Restore that directory, or drop the mount: mim modify --env d --no-mount-home
+  [EE] Missing directories: runtime/lib, runtime/bin, runtime/opt, fdb, src/morloc/plane, exe
+       Run: mim run -- morloc init -f
+  [ok] All data files readable
+
+Manifests
+  [!!] No exe/ directory found
+  [!!] conda extras out of sync: config=[jq] vs requirements store=[] -- a partial `mim modify` left them divergent; re-run `mim modify --conda-packages-file <file>` to resync
+
+Deep checks
+  [--] Use --deep to run container-side checks
+
+1 passed, 3 warnings, 4 errors
+--- stderr
+

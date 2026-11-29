@@ -1,0 +1,42 @@
+== init (verbose false)
+program /prefix/bin/morloc
+arg init
+arg -f
+arg -q
+cwd $DATA
+env A=activation
+env CC=/prefix/bin/cc
+env CONDA_PREFIX=/prefix
+env MORLOC_BIN_LINK=off
+env MORLOC_HOME=$DATA
+env MORLOC_RUNTIME_DIR=$DATA/runtimes/0.1.0/runtime
+env MORLOC_STATE=$DATA
+env PATH=/prefix/bin:/usr/bin
+env _MORLOC_STRICT_CONDA=on
+
+== init (verbose true)
+program /prefix/bin/morloc
+arg init
+arg -f
+cwd $DATA
+env A=activation
+env CC=/prefix/bin/cc
+env CONDA_PREFIX=/prefix
+env MORLOC_BIN_LINK=off
+env MORLOC_HOME=$DATA
+env MORLOC_RUNTIME_DIR=$DATA/runtimes/0.1.0/runtime
+env MORLOC_STATE=$DATA
+env PATH=/prefix/bin:/usr/bin
+env _MORLOC_STRICT_CONDA=on
+
+== bindings check in an FHS sandbox
+program /nix/fhs
+arg -c
+arg export PATH='/prefix/bin:/usr/bin' && cd '$DATA' && exec '/prefix/bin/morloc' 'init' '--check'
+env A=activation
+env CC=/prefix/bin/cc
+env CONDA_PREFIX=/prefix
+env MORLOC_HOME=$DATA
+env MORLOC_STATE=$DATA
+env PATH=/prefix/bin:/usr/bin
+

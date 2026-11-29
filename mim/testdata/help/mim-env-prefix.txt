@@ -1,0 +1,39 @@
+==== -h
+Print the install prefix where this environment expects native dependencies.
+`mim` does no building; this only reports the location the pools search. Default
+(no --lang) is the C++/general prefix, which holds include/ and lib/ subdirs
+
+Usage: mim env prefix [OPTIONS]
+
+Options:
+      --env <ENV>    Environment name (default: the default environment)
+  -v, --verbose      Print container commands to stderr before executing
+      --json         Output machine-readable JSON instead of human-readable text
+      --lang <LANG>  Language-specific target: cpp (default; the prefix root), r
+                     (modules/R, for R CMD INSTALL --library), py
+                     (modules/python)
+  -h, --help         Print help
+
+==== --help
+Print the install prefix where this environment expects native dependencies.
+`mim` does no building; this only reports the location the pools search. Default
+(no --lang) is the C++/general prefix, which holds include/ and lib/ subdirs
+
+Usage: mim env prefix [OPTIONS]
+
+Options:
+      --env <ENV>
+          Environment name (default: the default environment)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+      --lang <LANG>
+          Language-specific target: cpp (default; the prefix root), r
+          (modules/R, for R CMD INSTALL --library), py (modules/python)
+
+  -h, --help
+          Print help

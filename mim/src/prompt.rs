@@ -172,7 +172,7 @@ impl FilePathCompleter {
         // input (not the expanded path), so a suggestion reads back the way the user
         // is typing -- relative stays relative, "~/" stays "~/", and the root "/" is
         // never doubled.
-        let expanded = crate::expand_tilde(input);
+        let expanded = crate::paths::expand_tilde(input);
         let slash = input.rfind('/');
         let (scan_dir, fragment, dir_display): (PathBuf, String, String) =
             if input.is_empty() || input == "~" || input.ends_with('/') {

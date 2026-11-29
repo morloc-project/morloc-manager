@@ -1,0 +1,102 @@
+==== -h
+Run a command in an environment
+
+Usage: mim run [OPTIONS] [COMMAND]...
+
+Arguments:
+  [COMMAND]...  Command to run inside the container
+
+Options:
+      --env <ENV>
+          Environment to run in (default: the default environment)
+  -v, --verbose
+          Print container commands to stderr before executing
+      --env-var <ENV_VARS>
+          Pass environment variable to the container (KEY=VALUE)
+      --json
+          Output machine-readable JSON instead of human-readable text
+      --env-file <ENV_FILE>
+          Read environment variables from a file (one KEY=VALUE per line)
+  -x, --engine-arg <ENGINE_ARG>
+          One-shot engine flag, appended to env.flags.yaml `run.<engine>` for
+          this invocation only (repeatable; not persisted)
+      --flagfile <FILE>
+          Use this flag file instead of the environment's env.flags.yaml for
+          this invocation only (the persisted file is not changed). Same schema;
+          -x flags are appended after it
+      --slurm-bridge
+          Expose a SLURM submission bridge inside the container so labeled
+          remote calls (`big:fn x`) can submit jobs to the host's sbatch.
+          Requires the environment to use the Apptainer engine. Each remote job
+          is launched on its compute node via `mim run --env <name> -- <nexus>
+          --call-packet ...`, so the same env (same .sif, same MORLOC_HOME) is
+          used on driver and worker; the mim binary must be reachable at the
+          same path on every compute node (typical: `~/.local/bin` on NFS-shared
+          $HOME)
+  -h, --help
+          Print help
+
+Examples:
+  # runs in default env (see `mim ls`)
+  mim run -- morloc --version
+  # run in specific env
+  mim run --env dev -- morloc make svc.loc
+  # one-shot engine flags: appended (-x) or a replacement file (--flagfile)
+  mim run -x --device=/dev/dri -- ./prog render
+  mim run --flagfile gpu.yaml -- ./prog render
+
+==== --help
+Run a command in an environment
+
+Usage: mim run [OPTIONS] [COMMAND]...
+
+Arguments:
+  [COMMAND]...
+          Command to run inside the container
+
+Options:
+      --env <ENV>
+          Environment to run in (default: the default environment)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --env-var <ENV_VARS>
+          Pass environment variable to the container (KEY=VALUE)
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+      --env-file <ENV_FILE>
+          Read environment variables from a file (one KEY=VALUE per line)
+
+  -x, --engine-arg <ENGINE_ARG>
+          One-shot engine flag, appended to env.flags.yaml `run.<engine>` for
+          this invocation only (repeatable; not persisted)
+
+      --flagfile <FILE>
+          Use this flag file instead of the environment's env.flags.yaml for
+          this invocation only (the persisted file is not changed). Same schema;
+          -x flags are appended after it
+
+      --slurm-bridge
+          Expose a SLURM submission bridge inside the container so labeled
+          remote calls (`big:fn x`) can submit jobs to the host's sbatch.
+          Requires the environment to use the Apptainer engine. Each remote job
+          is launched on its compute node via `mim run --env <name> -- <nexus>
+          --call-packet ...`, so the same env (same .sif, same MORLOC_HOME) is
+          used on driver and worker; the mim binary must be reachable at the
+          same path on every compute node (typical: `~/.local/bin` on NFS-shared
+          $HOME)
+
+  -h, --help
+          Print help
+
+Examples:
+  # runs in default env (see `mim ls`)
+  mim run -- morloc --version
+  # run in specific env
+  mim run --env dev -- morloc make svc.loc
+  # one-shot engine flags: appended (-x) or a replacement file (--flagfile)
+  mim run -x --device=/dev/dri -- ./prog render
+  mim run --flagfile gpu.yaml -- ./prog render

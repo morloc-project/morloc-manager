@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use crate::error::ManagerError;
 type MimResult<T> = crate::error::Result<T>;
 use crate::types::ContainerEngine;
+use std::fs;
 
 // ======================================================================
 // Configuration records
@@ -112,10 +113,89 @@ pub struct BuildConfig {
 /// detects `apptainer` (preferred) then `singularity`; result is cached for
 /// the lifetime of the process.
 pub fn engine_executable(engine: ContainerEngine) -> &'static str {
+    #[cfg(test)]
+    return test_engine::executable(engine);
+    #[cfg(not(test))]
+    engine_program(engine)
+}
+
+fn engine_program(engine: ContainerEngine) -> &'static str {
     match engine {
         ContainerEngine::Docker => "docker",
         ContainerEngine::Podman => "podman",
         ContainerEngine::Apptainer => apptainer_executable(),
+    }
+}
+
+/// Whether `engine`'s program is installed. Apptainer also counts the
+/// `singularity` binary, which `engine_executable` picks when it is the one
+/// present.
+pub fn engine_installed(engine: ContainerEngine) -> bool {
+    has_on_path(engine_executable(engine))
+}
+
+/// Tests never reach the host's container engine: every engine program
+/// resolves to a path that does not exist, so a spawn fails as an engine that
+/// is not installed.
+#[cfg(test)]
+pub mod test_engine {
+    use super::ContainerEngine;
+    use std::cell::Cell;
+
+    thread_local! {
+        static PROGRAM: Cell<Option<&'static str>> = const { Cell::new(None) };
+    }
+
+    pub fn executable(engine: ContainerEngine) -> &'static str {
+        if let Some(p) = PROGRAM.with(Cell::get) {
+            return p;
+        }
+        match engine {
+            ContainerEngine::Docker => "/nonexistent/mim-test-engine/docker",
+            ContainerEngine::Podman => "/nonexistent/mim-test-engine/podman",
+            ContainerEngine::Apptainer => "/nonexistent/mim-test-engine/apptainer",
+        }
+    }
+
+    /// Run every engine call of this thread through `program` until the
+    /// guard drops.
+    pub fn use_program(program: &str) -> Guard {
+        let p: &'static str = Box::leak(program.to_string().into_boxed_str());
+        Guard(PROGRAM.with(|c| c.replace(Some(p))))
+    }
+
+    /// An engine that fails every call without saying why, as one whose
+    /// socket is down does.
+    pub const UNANSWERING: &str = "/usr/bin/false";
+
+    thread_local! {
+        static INSPECT: Cell<Option<Result<&'static str, &'static str>>> = const { Cell::new(None) };
+    }
+
+    /// Answer every container inspect of this thread with `answer`, the
+    /// engine's output or its error, until the guard drops.
+    pub fn answer_inspect(answer: Result<&'static str, &'static str>) -> InspectGuard {
+        InspectGuard(INSPECT.with(|c| c.replace(Some(answer))))
+    }
+
+    pub(crate) fn inspect_answer() -> Option<Result<String, String>> {
+        INSPECT.with(Cell::get).map(|a| a.map(str::to_string).map_err(str::to_string))
+    }
+
+    pub struct InspectGuard(Option<Result<&'static str, &'static str>>);
+
+    impl Drop for InspectGuard {
+        fn drop(&mut self) {
+            INSPECT.with(|c| c.set(self.0));
+        }
+    }
+
+    pub struct Guard(Option<&'static str>);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            PROGRAM.with(|c| c.set(self.0));
+        }
     }
 }
 
@@ -329,6 +409,171 @@ pub fn container_remove_quiet(engine: ContainerEngine, name_or_id: &str) -> Exit
     }
 }
 
+/// SERVE-3: the store this invocation reaches `engine` in. Err names why it
+/// cannot be told.
+pub fn current_store(engine: ContainerEngine) -> Result<crate::types::ContainerStore, String> {
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let endpoint = match engine {
+        ContainerEngine::Docker => {
+            let config_dir = var("DOCKER_CONFIG")
+                .map(std::path::PathBuf::from)
+                .or_else(|| dirs::home_dir().map(|h| h.join(".docker")));
+            let config = config_dir.and_then(|d| fs::read_to_string(d.join("config.json")).ok());
+            docker_endpoint(&var, config.as_deref())
+        }
+        ContainerEngine::Podman => podman_endpoint(&var, |args| {
+            let (status, out, err) = run_process_quiet(
+                engine_executable(engine),
+                &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+            );
+            if status.success() { Ok(out) } else { Err(format!("`podman {}` failed: {}", args.join(" "), err.trim())) }
+        })?,
+        ContainerEngine::Apptainer => "local".to_string(),
+    };
+    Ok(crate::types::ContainerStore { engine, uid: nix::unistd::geteuid().as_raw(), endpoint })
+}
+
+/// Docker's endpoint: `DOCKER_HOST`, else `DOCKER_CONTEXT`, else the config
+/// file's current context, else the default context.
+fn docker_endpoint(var: &dyn Fn(&str) -> Option<String>, config_json: Option<&str>) -> String {
+    if let Some(host) = var("DOCKER_HOST") {
+        return format!("host {host}");
+    }
+    let context = var("DOCKER_CONTEXT").or_else(|| {
+        let config: serde_json::Value = serde_json::from_str(config_json?).ok()?;
+        config.get("currentContext")?.as_str().filter(|c| !c.is_empty()).map(str::to_string)
+    });
+    match context {
+        Some(c) if c != "default" => format!("context {c}"),
+        _ => "default".to_string(),
+    }
+}
+
+/// Podman's endpoint: the remote service its variables name, else the
+/// local storage or default connection podman itself reports.
+fn podman_endpoint(
+    var: &dyn Fn(&str) -> Option<String>,
+    ask: impl Fn(&[&str]) -> Result<String, String>,
+) -> Result<String, String> {
+    let named: Vec<String> = [("CONTAINER_HOST", "host"), ("CONTAINER_CONNECTION", "connection")]
+        .iter()
+        .filter_map(|(k, what)| var(k).map(|v| format!("{what} {v}")))
+        .collect();
+    if !named.is_empty() {
+        return Ok(named.join(", "));
+    }
+    let info = ask(&["info", "--format", "{{.Host.ServiceIsRemote}}\t{{.Store.GraphRoot}}"])?;
+    match info.trim().split_once('\t') {
+        Some(("false", root)) => Ok(format!("storage {root}")),
+        Some(("true", root)) => {
+            let list = ask(&["system", "connection", "list", "--format", "{{.Name}}\t{{.Default}}"])?;
+            list.lines()
+                .filter_map(|l| l.split_once('\t'))
+                .find(|(_, default)| default.trim() == "true")
+                .map(|(name, _)| format!("connection {name}, storage {root}"))
+                .ok_or_else(|| "podman is a remote client with no default connection".to_string())
+        }
+        _ => Err(format!("podman did not say where it keeps its containers (said {:?})", info.trim())),
+    }
+}
+
+/// The labels a serve container carries (SERVE-3): its launch's mark, and
+/// the scope, environment and uid it was started for.
+pub const LAUNCH_LABEL: &str = "morloc.serve.launch";
+pub const SCOPE_LABEL: &str = "morloc.serve.scope";
+pub const ENV_LABEL: &str = "morloc.serve.env";
+pub const UID_LABEL: &str = "morloc.serve.uid";
+
+/// What an OCI engine says of a container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inspected {
+    pub id: String,
+    pub name: String,
+    pub running: bool,
+    /// The serve labels it carries, empty where it has none.
+    pub launch: String,
+    pub env: String,
+    pub scope: String,
+}
+
+fn inspect_format() -> String {
+    let label = |l: &str| format!("{{{{index .Config.Labels \"{l}\"}}}}");
+    format!(
+        "{{{{.Id}}}}\t{{{{.Name}}}}\t{{{{.State.Running}}}}\t{}\t{}\t{}",
+        label(LAUNCH_LABEL),
+        label(ENV_LABEL),
+        label(SCOPE_LABEL)
+    )
+}
+
+/// One container from a line of `inspect_format` output.
+fn parse_inspected(line: &str) -> Option<Inspected> {
+    let f: Vec<&str> = line.trim_end_matches(['\r', '\n']).split('\t').collect();
+    let label = |i: usize| f.get(i).copied().filter(|v| *v != "<no value>").unwrap_or("").to_string();
+    match f.as_slice() {
+        [id, name, running, ..] if !id.is_empty() => Some(Inspected {
+            id: id.to_string(),
+            name: name.trim_start_matches('/').to_string(),
+            running: *running == "true",
+            launch: label(3),
+            env: label(4),
+            scope: label(5),
+        }),
+        _ => None,
+    }
+}
+
+/// Run an engine query, or under test take the thread's answer.
+fn engine_answer(engine: ContainerEngine, args: &[&str]) -> Result<String, String> {
+    #[cfg(test)]
+    if let Some(answer) = test_engine::inspect_answer() {
+        return answer;
+    }
+    match Command::new(engine_executable(engine)).args(args).current_dir("/tmp").stdin(Stdio::null()).output() {
+        Err(e) => Err(format!("cannot run {}: {e}", engine.name())),
+        Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).to_string()),
+        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).to_string()),
+    }
+}
+
+/// Ask an OCI engine about container `name`: `None` when it has none. Err
+/// when it cannot say, including when the engine program cannot be run.
+pub fn inspect_container(engine: ContainerEngine, name: &str) -> Result<Option<Inspected>, String> {
+    match engine_answer(engine, &["container", "inspect", "--format", &inspect_format(), name]) {
+        Ok(out) => match out.lines().next().and_then(parse_inspected) {
+            Some(c) => Ok(Some(c)),
+            None => Err(format!("{} said nothing readable of {name}", engine.name())),
+        },
+        // A connection error can say "no such host" or "not known"; only
+        // this answers for the container.
+        Err(err) if err.to_lowercase().contains("no such container") => Ok(None),
+        Err(err) => Err(err.trim().to_string()),
+    }
+}
+
+/// Every container of an OCI engine that carries a serve label, running or
+/// not. Under test, the thread's answer is the inspect output itself.
+pub fn labelled_serve_containers(engine: ContainerEngine) -> Result<Vec<Inspected>, String> {
+    #[cfg(test)]
+    if let Some(answer) = test_engine::inspect_answer() {
+        return answer.map(|out| out.lines().filter_map(parse_inspected).collect());
+    }
+    let filter = format!("label={LAUNCH_LABEL}");
+    let ids = engine_answer(engine, &["ps", "-a", "-q", "--no-trunc", "--filter", &filter])?;
+    let ids: Vec<&str> = ids.split_whitespace().collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    // One at a time, so a container removed since the listing drops out alone.
+    let mut found = Vec::new();
+    for id in ids {
+        if let Some(c) = inspect_container(engine, id)? {
+            found.push(c);
+        }
+    }
+    Ok(found)
+}
+
 /// What an engine said about whether an object exists. `Unknown` means the
 /// engine could not answer (daemon down, socket permissions, no session), which
 /// must never be read as "absent" by code that deletes or forgets things.
@@ -372,27 +617,6 @@ pub fn probe(engine: ContainerEngine, kind: &str, name: &str) -> Probe {
     }
 }
 
-/// Check whether a container with this name exists (running or stopped).
-pub fn container_exists(engine: ContainerEngine, name: &str) -> bool {
-    match argstyle(engine) {
-        ArgStyle::Oci => {
-            let exe = engine_executable(engine);
-            Command::new(exe)
-                .args(["container", "inspect", name])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-        }
-        // For Apptainer, persistent containers live as instances and are
-        // queried via serve.rs. The generic container_exists check on the
-        // OCI side is only meaningful in the OCI world, so report false
-        // here -- callers should go through serve::query_serve_containers
-        // for the Apptainer path.
-        ArgStyle::Apptainer => false,
-    }
-}
 
 /// Remove an engine-managed volume. Quiet and best-effort: a volume that was
 /// never created (an environment removed before it was ever materialized) is not
@@ -408,66 +632,6 @@ pub fn volume_remove(engine: ContainerEngine, name: &str) -> ExitStatus {
             code
         }
         ArgStyle::Apptainer => no_op_exit_status(),
-    }
-}
-
-/// Copy the contents of volume `from` into a fresh volume `to`, through a
-/// throwaway container of `image`. Neither engine can rename a volume, so this
-/// is how a volume follows its environment. `to` is mounted at `to_mount`, a
-/// path the image prepares with the mode a new volume should inherit; `from`
-/// is mounted read-only elsewhere. Runs as the host user like every other
-/// materialize step, so the copy keeps the ownership the prefix was written
-/// with.
-pub fn volume_copy(
-    engine: ContainerEngine,
-    image: &str,
-    platform: Option<crate::arch::Arch>,
-    from: &str,
-    to: &str,
-    to_mount: &str,
-) -> Result<(), String> {
-    if argstyle(engine) != ArgStyle::Oci {
-        return Err("apptainer has no volumes to copy".to_string());
-    }
-    let from_mount = "/mnt/morloc-volume-from";
-    let cfg = RunConfig {
-        volumes: vec![
-            (from.to_string(), format!("{from_mount}:ro")),
-            (to.to_string(), to_mount.to_string()),
-        ],
-        platform,
-        remove_after: true,
-        command: Some(vec![
-            "cp".to_string(),
-            "-a".to_string(),
-            format!("{from_mount}/."),
-            format!("{to_mount}/"),
-        ]),
-        ..RunConfig::new(image)
-    };
-    let (status, _, stderr) = container_run_quiet(engine, &cfg).map_err(|e| e.to_string())?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(stderr.trim().to_string())
-    }
-}
-
-/// Give a local image a second tag. The image keeps its old tag; drop that with
-/// `remove_image`, which only untags while another tag still references it.
-pub fn tag_image(engine: ContainerEngine, from: &str, to: &str) -> Result<(), String> {
-    match argstyle(engine) {
-        ArgStyle::Oci => {
-            let exe = engine_executable(engine);
-            let (status, _, stderr) =
-                run_process_quiet(exe, &["tag".to_string(), from.to_string(), to.to_string()]);
-            if status.success() {
-                Ok(())
-            } else {
-                Err(stderr.trim().to_string())
-            }
-        }
-        ArgStyle::Apptainer => Err("apptainer has no image store to tag in".to_string()),
     }
 }
 
@@ -669,7 +833,7 @@ fn push_platform(args: &mut Vec<String>, platform: Option<crate::arch::Arch>) {
 ///
 /// Subcommand selection:
 /// * `interactive=true` + cmd=Some(["/bin/bash"]) => `shell` (matches the
-///   interactive `shell` UX in run_with_config).
+///   interactive `shell` UX in run_config).
 /// * cmd=Some(other) => `exec` (run the command directly, bypassing any
 ///   runscript).
 /// * cmd=None => `run` (invoke the image's runscript).
@@ -1059,8 +1223,79 @@ pub fn exit_code_to_int(status: ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
 
+pub(crate) fn check_docker_socket(engine: ContainerEngine) {
+    use std::path::Path;
+    if engine != ContainerEngine::Docker {
+        return;
+    }
+    let socket = Path::new("/var/run/docker.sock");
+    if !socket.exists() {
+        eprintln!("Warning: Docker socket not found at /var/run/docker.sock");
+        eprintln!("  Docker may not be installed or the daemon may not be running.");
+    } else if nix::unistd::access(socket, nix::unistd::AccessFlags::R_OK).is_err() {
+        eprintln!("Warning: Cannot access Docker socket. You may need to:");
+        eprintln!("  sudo usermod -aG docker $USER  # then log out and back in");
+    }
+}
+
+/// Returns Err with a clear message if Docker is selected but its socket is unreachable.
+pub(crate) fn require_docker_socket(engine: ContainerEngine) -> crate::error::Result<()> {
+    use std::path::Path;
+    if engine != ContainerEngine::Docker {
+        return Ok(());
+    }
+    let socket = Path::new("/var/run/docker.sock");
+    if !socket.exists() {
+        return Err(ManagerError::EnvError(
+            "Docker socket not found at /var/run/docker.sock. Ensure Docker is installed and the daemon is running.".to_string()
+        ));
+    }
+    if nix::unistd::access(socket, nix::unistd::AccessFlags::R_OK).is_err() {
+        return Err(ManagerError::EnvError(
+            "Cannot access Docker socket. Add your user to the docker group:\n  \
+             sudo usermod -aG docker $USER  # then log out and back in".to_string()
+        ));
+    }
+    Ok(())
+}
+
+/// Check if Podman is configured to see rootful images from rootless contexts.
+/// Returns true if additionalimagestore is configured (or not needed).
+pub(crate) fn check_podman_additional_stores(engine: ContainerEngine) -> bool {
+    if engine != ContainerEngine::Podman {
+        return true;
+    }
+    // Root doesn't need additional stores — it owns the store
+    if nix::unistd::getuid().is_root() {
+        return true;
+    }
+    let rootful_store = std::path::Path::new("/var/lib/containers/storage");
+    if !rootful_store.is_dir() {
+        // No rootful store exists, nothing to configure
+        return true;
+    }
+    // Check system and user storage.conf for additionalimagestores
+    for path in &[
+        "/etc/containers/storage.conf",
+        &format!(
+            "{}/.config/containers/storage.conf",
+            dirs::home_dir()
+                .unwrap_or_default()
+                .to_string_lossy()
+        ),
+    ] {
+        if let Ok(contents) = fs::read_to_string(path) {
+            if contents.contains("/var/lib/containers/storage") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::arch;
 
     /// RUN-1: the daemon's mapping, read from real `docker info` output.
     #[test]
@@ -1095,35 +1330,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn each_engine_runs_its_own_program() {
+        assert_eq!(engine_program(ContainerEngine::Docker), "docker");
+        assert_eq!(engine_program(ContainerEngine::Podman), "podman");
+        let exe = engine_program(ContainerEngine::Apptainer);
+        assert!(exe == "apptainer" || exe == "singularity", "{exe}");
+    }
+
+    #[test]
+    fn tests_never_reach_the_hosts_engine() {
+        for engine in [ContainerEngine::Docker, ContainerEngine::Podman, ContainerEngine::Apptainer] {
+            assert!(!engine_installed(engine), "{engine:?}");
+            assert_eq!(probe(engine, "container", "morloc-serve-x"), Probe::Absent, "{engine:?}");
+        }
+    }
+
     /// RUN-1: every container mim runs takes its identity flags from
     /// `run_argv`; nothing builds a run argv around it.
     #[test]
     fn every_container_run_goes_through_run_argv() {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut offenders = Vec::new();
-        let mut files = Vec::new();
-        let mut dirs = vec![src];
-        while let Some(dir) = dirs.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    dirs.push(path);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    files.push(path);
-                }
-            }
-        }
-        for path in files {
-            let text = std::fs::read_to_string(&path).unwrap();
-            let body = match text.find("\nmod tests {") {
-                Some(i) => &text[..i],
-                None => &text[..],
-            };
-            let name = path.file_name().unwrap().to_string_lossy().to_string();
-            for (n, line) in body.lines().enumerate() {
+        for (path, lines) in crate::testsupport::production_sources() {
+            let name = crate::testsupport::src_relative(&path);
+            for (n, line) in lines {
                 let builds = line.contains("engine_specific_run_flags_io(") || line.contains("build_run_args(");
                 if builds && name != "container.rs" {
-                    offenders.push(format!("{name}:{}: {}", n + 1, line.trim()));
+                    offenders.push(format!("{name}:{n}: {}", line.trim()));
                 }
             }
         }
@@ -1189,8 +1422,8 @@ mod tests {
     #[test]
     fn a_secret_variable_never_appears_on_the_engine_command_line() {
         let mut cfg = RunConfig::new("img");
-        cfg.env = vec![("MORLOC_HOME".to_string(), "/opt/morloc".to_string())];
-        cfg.secret_env = vec![("MORLOC_MCP_TOKEN".to_string(), "s3cret-value".to_string())];
+        cfg.env = vec![(crate::envvars::HOME.to_string(), "/opt/morloc".to_string())];
+        cfg.secret_env = vec![(crate::envvars::MCP_TOKEN.to_string(), "s3cret-value".to_string())];
         for engine in [ContainerEngine::Docker, ContainerEngine::Podman, ContainerEngine::Apptainer] {
             let args = build_run_args(engine, &engine_specific_run_flags(engine), &cfg);
             assert!(!args.iter().any(|a| a.contains("s3cret-value")), "{engine:?}: {args:?}");
@@ -1198,7 +1431,7 @@ mod tests {
             assert!(env.iter().any(|(_, v)| v == "s3cret-value"), "{engine:?}: {env:?}");
         }
         let docker = build_run_args(ContainerEngine::Docker, &[], &cfg);
-        assert!(docker.windows(2).any(|w| w[0] == "-e" && w[1] == "MORLOC_MCP_TOKEN"), "{docker:?}");
+        assert!(docker.windows(2).any(|w| w[0] == "-e" && w[1] == crate::envvars::MCP_TOKEN), "{docker:?}");
         assert_eq!(
             engine_process_env(ContainerEngine::Apptainer, &cfg),
             vec![
@@ -1227,5 +1460,323 @@ mod tests {
             classify_inspect(Err(io::Error::from(io::ErrorKind::PermissionDenied))),
             Probe::Unknown(_)
         ));
+    }
+
+    #[test]
+    fn oci_run_args_carry_the_platform_after_user_flags_and_before_the_image() {
+        let mut cfg = RunConfig::new("img");
+        cfg.platform = Some(arch::Arch::X86_64);
+        cfg.extra_flags = vec!["--no-cache".to_string()];
+        for engine in [ContainerEngine::Docker, ContainerEngine::Podman] {
+            let args = build_run_args(engine, &engine_specific_run_flags(engine), &cfg);
+            let at = |flag: &str| args.iter().position(|a| a == flag).unwrap_or_else(|| panic!("{flag} missing: {args:?}"));
+            assert_eq!(args[at("--platform") + 1], "linux/amd64");
+            // Last wins for the engine, so the image's own platform comes after
+            // anything a flag file or -x could have added.
+            assert!(at("--no-cache") < at("--platform"));
+            assert!(at("--platform") < at("img"));
+        }
+        // Apptainer has no such flag.
+        let args = build_run_args(ContainerEngine::Apptainer, &[], &cfg);
+        assert!(!args.iter().any(|a| a == "--platform"), "{args:?}");
+        // Unset: nothing is emitted, so the engine's own default applies.
+        cfg.platform = None;
+        let args = build_run_args(ContainerEngine::Docker, &[], &cfg);
+        assert!(!args.iter().any(|a| a == "--platform"), "{args:?}");
+    }
+
+    #[test]
+    fn build_args_carry_the_platform_after_user_flags_and_before_the_context() {
+        let cfg = BuildConfig {
+            dockerfile: "/tmp/Dockerfile".to_string(),
+            context: "/tmp/ctx".to_string(),
+            tag: "test:v1".to_string(),
+            build_args: Vec::new(),
+            extra_flags: vec!["--no-cache".to_string()],
+            platform: Some(arch::Arch::Arm64),
+        };
+        let args = build_build_args(&cfg);
+        let at = |flag: &str| args.iter().position(|a| a == flag).unwrap();
+        assert_eq!(args[at("--platform") + 1], "linux/arm64");
+        assert!(at("--no-cache") < at("--platform"));
+        assert!(at("--platform") < at("/tmp/ctx"));
+    }
+
+    #[test]
+    fn build_run_args_minimal() {
+        let cfg = RunConfig::new("myimage:latest");
+        let args = build_run_args(
+            ContainerEngine::Docker,
+            &engine_specific_run_flags(ContainerEngine::Docker),
+            &cfg,
+        );
+        assert_eq!(args[0], "run");
+        assert!(args.contains(&"--rm".to_string()));
+        assert!(args.contains(&"myimage:latest".to_string()));
+        assert!(!args.contains(&"-it".to_string()));
+    }
+
+    #[test]
+    fn build_run_args_podman_userns() {
+        let cfg = RunConfig::new("myimage:latest");
+        let args = build_run_args(
+            ContainerEngine::Podman,
+            &engine_specific_run_flags(ContainerEngine::Podman),
+            &cfg,
+        );
+        assert!(args.contains(&"--userns=keep-id".to_string()));
+    }
+
+    #[test]
+    fn build_run_args_interactive() {
+        let mut cfg = RunConfig::new("img");
+        cfg.interactive = true;
+        let args = build_run_args(
+            ContainerEngine::Docker,
+            &engine_specific_run_flags(ContainerEngine::Docker),
+            &cfg,
+        );
+        // -i and -t are emitted as separate flags; -i is unconditional
+        // so piped stdin works, -t is added for interactive sessions.
+        assert!(args.contains(&"-i".to_string()));
+        assert!(args.contains(&"-t".to_string()));
+    }
+
+    /// Apptainer's `--bind` takes only `ro`/`rw` as options and aborts on any
+    /// other, and it needs no relabel: the process keeps the user's own SELinux
+    /// context. A suffix meant for docker/podman must never reach it.
+    #[test]
+    fn apptainer_binds_carry_no_selinux_suffix() {
+        let mut cfg = RunConfig::new("/path/to/base.sif");
+        cfg.bind_mounts = vec![("/host".to_string(), "/container".to_string())];
+        cfg.selinux_suffix = ":z".to_string();
+        cfg.command = Some(vec!["true".to_string()]);
+        let args = build_run_args(ContainerEngine::Apptainer, &[], &cfg);
+        assert!(args.windows(2).any(|w| w == ["--bind", "/host:/container"]), "{args:?}");
+        assert!(!args.iter().any(|a| a.ends_with(":z")), "{args:?}");
+    }
+
+    #[test]
+    fn build_run_args_selinux_suffix() {
+        let mut cfg = RunConfig::new("img");
+        cfg.bind_mounts = vec![("/host".to_string(), "/container".to_string())];
+        cfg.selinux_suffix = ":z".to_string();
+        let args = build_run_args(
+            ContainerEngine::Docker,
+            &engine_specific_run_flags(ContainerEngine::Docker),
+            &cfg,
+        );
+        assert!(args.contains(&"-v".to_string()));
+        assert!(args.contains(&"/host:/container:z".to_string()));
+    }
+
+    #[test]
+    fn build_run_args_workdir() {
+        let mut cfg = RunConfig::new("img");
+        cfg.work_dir = Some("/work".to_string());
+        let args = build_run_args(
+            ContainerEngine::Docker,
+            &engine_specific_run_flags(ContainerEngine::Docker),
+            &cfg,
+        );
+        assert!(args.contains(&"-w".to_string()));
+        assert!(args.contains(&"/work".to_string()));
+    }
+
+    #[test]
+    fn build_run_args_read_only() {
+        let mut cfg = RunConfig::new("img");
+        cfg.read_only = true;
+        let args = build_run_args(
+            ContainerEngine::Docker,
+            &engine_specific_run_flags(ContainerEngine::Docker),
+            &cfg,
+        );
+        assert!(args.contains(&"--read-only".to_string()));
+    }
+
+    #[test]
+    fn build_run_args_command_at_end() {
+        let mut cfg = RunConfig::new("img");
+        cfg.command = Some(vec![
+            "morloc".to_string(),
+            "make".to_string(),
+            "-o".to_string(),
+            "svc".to_string(),
+            "svc.loc".to_string(),
+        ]);
+        let args = build_run_args(
+            ContainerEngine::Docker,
+            &engine_specific_run_flags(ContainerEngine::Docker),
+            &cfg,
+        );
+        let img_idx = args.iter().position(|a| a == "img").unwrap();
+        let cmd_idx = args.iter().position(|a| a == "morloc").unwrap();
+        assert!(img_idx < cmd_idx);
+    }
+
+    #[test]
+    fn build_build_args_includes_tag_and_dockerfile() {
+        let cfg = BuildConfig {
+            dockerfile: "/tmp/Dockerfile".to_string(),
+            context: "/tmp/ctx".to_string(),
+            tag: "test:v1".to_string(),
+            build_args: vec![("BASE".to_string(), "ubuntu:22.04".to_string())],
+            extra_flags: Vec::new(),
+            platform: None,
+        };
+        let args = build_build_args(&cfg);
+        assert_eq!(args[0], "build");
+        assert!(args.contains(&"-f".to_string()));
+        assert!(args.contains(&"-t".to_string()));
+        assert!(args.contains(&"--build-arg".to_string()));
+        assert_eq!(args.last().unwrap(), "/tmp/ctx");
+    }
+
+    #[test]
+    fn build_build_args_includes_extra_flags_before_context() {
+        let cfg = BuildConfig {
+            dockerfile: "/tmp/Dockerfile".to_string(),
+            context: "/tmp/ctx".to_string(),
+            tag: "test:v1".to_string(),
+            build_args: vec![("BASE".to_string(), "ubuntu:22.04".to_string())],
+            extra_flags: vec!["--no-cache".to_string()],
+            platform: None,
+        };
+        let args = build_build_args(&cfg);
+        let flag_idx = args.iter().position(|a| a == "--no-cache").unwrap();
+        let ctx_idx = args.iter().position(|a| a == "/tmp/ctx").unwrap();
+        assert!(flag_idx < ctx_idx);
+    }
+
+    #[test]
+    fn build_run_args_apptainer_with_command() {
+        let mut cfg = RunConfig::new("/path/to/base.sif");
+        cfg.command = Some(vec!["morloc".to_string(), "--version".to_string()]);
+        cfg.bind_mounts = vec![("/host/data".to_string(), "/opt/morloc".to_string())];
+        cfg.env = vec![(crate::envvars::HOME.to_string(), "/opt/morloc".to_string())];
+        cfg.work_dir = Some("/tmp".to_string());
+        let args = build_run_args(ContainerEngine::Apptainer, &[], &cfg);
+        // Subcommand should be `exec` (not `run`/`shell`).
+        assert_eq!(args[0], "exec");
+        // Bind translation.
+        assert!(args.windows(2).any(|w| w == ["--bind", "/host/data:/opt/morloc"]));
+        // Env translation.
+        assert!(args.windows(2).any(|w| w == ["--env", "MORLOC_HOME=/opt/morloc"]));
+        // Workdir translation: -w -> --pwd.
+        assert!(args.windows(2).any(|w| w == ["--pwd", "/tmp"]));
+        // No `-i`, `-t`, `--rm`, `--user`, `--name`, `--shm-size`, `-p`, `-v`, `-w`, `-e` in argv.
+        for forbidden in ["-i", "-t", "--rm", "--user", "--name", "--shm-size", "-v", "-w", "-e"] {
+            assert!(
+                !args.iter().any(|a| a == forbidden),
+                "argv leaked a Docker-style flag: {forbidden} in {:?}", args
+            );
+        }
+        // Image and command come at the end.
+        let img_idx = args.iter().position(|a| a == "/path/to/base.sif").unwrap();
+        assert!(args[img_idx + 1..].contains(&"morloc".to_string()));
+        assert!(args[img_idx + 1..].contains(&"--version".to_string()));
+    }
+
+    #[test]
+    fn build_run_args_apptainer_shell() {
+        let mut cfg = RunConfig::new("/path/to/base.sif");
+        cfg.interactive = true;
+        cfg.command = Some(vec!["/bin/bash".to_string()]);
+        let args = build_run_args(ContainerEngine::Apptainer, &[], &cfg);
+        assert_eq!(args[0], "shell");
+        // After the image, `shell` does not append the command (it's the shell itself).
+        let img_idx = args.iter().position(|a| a == "/path/to/base.sif").unwrap();
+        assert!(args[img_idx + 1..].is_empty());
+    }
+
+    #[test]
+    fn build_run_args_apptainer_no_command_uses_run() {
+        let cfg = RunConfig::new("/path/to/base.sif");
+        let args = build_run_args(ContainerEngine::Apptainer, &[], &cfg);
+        // No command and not shell -> `apptainer run <sif>` invokes runscript.
+        assert_eq!(args[0], "run");
+    }
+
+    #[test]
+    fn build_run_args_apptainer_drops_shm_size() {
+        let mut cfg = RunConfig::new("/path/to/base.sif");
+        cfg.shm_size = Some("1g".to_string());
+        cfg.command = Some(vec!["true".to_string()]);
+        let args = build_run_args(ContainerEngine::Apptainer, &[], &cfg);
+        assert!(!args.iter().any(|a| a == "--shm-size"));
+        assert!(!args.iter().any(|a| a == "1g"));
+    }
+
+    /// Docker's endpoint follows docker's own order: host, context variable,
+    /// config file, default; naming the default context is the default.
+    #[test]
+    fn docker_is_reached_at_its_host_then_its_context() {
+        let none = |_: &str| None;
+        let vars = |host: Option<&'static str>, ctx: Option<&'static str>| {
+            move |k: &str| match k {
+                "DOCKER_HOST" => host.map(str::to_string),
+                "DOCKER_CONTEXT" => ctx.map(str::to_string),
+                _ => None,
+            }
+        };
+        let config = Some(r#"{"currentContext": "colima"}"#);
+        assert_eq!(docker_endpoint(&none, None), "default");
+        assert_eq!(docker_endpoint(&none, config), "context colima");
+        assert_eq!(docker_endpoint(&none, Some(r#"{"currentContext": "default"}"#)), "default");
+        assert_eq!(docker_endpoint(&vars(None, Some("desktop")), config), "context desktop");
+        assert_eq!(docker_endpoint(&vars(Some("unix:///s"), Some("desktop")), config), "host unix:///s");
+    }
+
+    /// Podman is local unless a variable or its remote client's default
+    /// connection says otherwise; an answer it does not give is no endpoint.
+    #[test]
+    fn podman_is_reached_locally_or_at_its_default_connection() {
+        let none = |_: &str| None;
+        let answers = |info: &'static str| {
+            move |args: &[&str]| -> Result<String, String> {
+                Ok(if args[0] == "info" { info.to_string() } else { "a\tfalse\nm-root\ttrue\n".to_string() })
+            }
+        };
+        assert_eq!(podman_endpoint(&none, answers("false\t/s\n")).unwrap(), "storage /s");
+        assert_eq!(podman_endpoint(&none, answers("true\t/v\n")).unwrap(), "connection m-root, storage /v");
+        assert!(podman_endpoint(&none, answers("")).is_err());
+        assert!(podman_endpoint(&none, |_: &[&str]| Err("down".to_string())).is_err());
+        let conn = |k: &str| (k == "CONTAINER_CONNECTION").then(|| "m".to_string());
+        assert_eq!(podman_endpoint(&conn, answers("true\t/v")).unwrap(), "connection m");
+        let both = |k: &str| Some(format!("{k}-value"));
+        assert_eq!(
+            podman_endpoint(&both, answers("true\t/v")).unwrap(),
+            "host CONTAINER_HOST-value, connection CONTAINER_CONNECTION-value"
+        );
+    }
+
+    /// A container is read from one inspect; an engine that cannot be run
+    /// or answers unreadably cannot say, and only "no such" is no container.
+    #[test]
+    fn a_container_is_inspected_for_its_id_state_and_launch() {
+        let inspect = |answer| {
+            let _answer = test_engine::answer_inspect(answer);
+            inspect_container(ContainerEngine::Docker, "c")
+        };
+        let found = inspect(Ok("abc\t/c\ttrue\tL\te\tlocal\n")).unwrap().unwrap();
+        let expected = Inspected {
+            id: "abc".to_string(),
+            name: "c".to_string(),
+            running: true,
+            launch: "L".to_string(),
+            env: "e".to_string(),
+            scope: "local".to_string(),
+        };
+        assert_eq!(found, expected);
+        let bare = inspect(Ok("abc\tc\tfalse\t<no value>\t<no value>\t<no value>")).unwrap().unwrap();
+        assert!(!bare.running && bare.launch.is_empty() && bare.env.is_empty());
+        assert_eq!(inspect(Err("Error: No such container: c")).unwrap(), None);
+        assert!(inspect(Err("permission denied")).is_err());
+        assert!(inspect(Err("dial tcp: lookup h: no such host")).is_err());
+        assert!(inspect(Err("connect: no such file or directory")).is_err());
+        assert!(inspect(Err("ssh: Name or service not known")).is_err());
+        assert!(inspect(Ok("")).is_err());
+        assert!(inspect_container(ContainerEngine::Docker, "c").is_err(), "no engine program");
     }
 }

@@ -37,3 +37,15 @@ pub const MANIFEST_SCHEMA: u32 = 2;
 /// from the compiler's own source at `morloc init`, so a runtime is
 /// ABI-coherent by construction.
 pub const ABI_VERSION: u32 = 1;
+
+/// `morloc versions` `env_version` major/minor (semver "MAJOR.MINOR"): the
+/// environment variables the compiler and mim share (compiler spec ENV-10). A
+/// new variable is a MINOR bump; a rename, removal or change of kind is a MAJOR
+/// bump. mim accepts a compiler iff MAJOR matches.
+pub const ENV_MAJOR: u32 = 1;
+pub const ENV_MINOR: u32 = 0;
+
+/// The `env_version` string, e.g. "1.0".
+pub fn env_version() -> String {
+    format!("{ENV_MAJOR}.{ENV_MINOR}")
+}

@@ -1,0 +1,279 @@
+==== -h
+Change an environment's settings (without moving its morloc version)
+
+Usage: mim modify [OPTIONS]
+
+Options:
+      --env <ENV>
+          Environment to modify (default: the default environment)
+  -v, --verbose
+          Print container commands to stderr before executing
+      --env-name <NAME>
+          Rename the environment; a default that named it follows. Its data,
+          image and solved conda prefix stay as they are. Refused while the
+          environment is being served. Container backends only. No rebuild. The
+          reversal is renaming it back
+      --json
+          Output machine-readable JSON instead of human-readable text
+      --lang <LANG>
+          Re-pin language toolchain(s): `lang` or `lang@version` (repeatable /
+          comma-separated). Triggers a rebuild at the current morloc version
+      --no-lang
+          Drop every pinned language, leaving the environment with no baseline
+          toolchain (languages are then provisioned on demand at `morloc make`).
+          Triggers a rebuild
+      --system-packages-file <SYSTEM_PACKAGES_FILE>
+          Replace the env's apt package list with the contents of this file, one
+          package per line (`#` comments and blank lines ignored). Container
+          backend only. Triggers a rebuild. To change packages, edit the file
+          and re-apply
+      --no-system-packages-file
+          Empty the env's apt package list. Container backend only. Triggers a
+          rebuild
+      --conda-packages-file <CONDA_PACKAGES_FILE>
+          Replace the env's conda package list with the contents of this file,
+          one match-spec per line (`#` comments and blank lines ignored), e.g.
+          `jq` or `hyperfine>=1.18`. Any backend. Triggers a rebuild
+      --no-conda-packages-file
+          Empty the env's conda package list, re-solving the world without the
+          extras. Any backend. Triggers a rebuild
+      --modules-file <MODULES_FILE>
+          Deposit a morloc-module pin file (`name hash` per line) into the
+          environment. The compiler resolves imports against it on demand; no
+          rebuild, no install. Repeatable
+      --no-modules-file <NAME>
+          Remove a deposited module-pin file by name (as shown by `mim info`),
+          e.g. `stdlib.txt`. Repeatable. Modules pinned only by that file fall
+          back to resolving at latest. No rebuild
+      --dotfiles <DOTFILES>
+          Directory of dotfiles to copy into the environment's home (.bashrc,
+          .vimrc, .config/...). Overwrites like `cp -rf`, and replaces any
+          previous set; docker/podman only. No rebuild
+      --no-dotfiles
+          Take back the copied dotfiles: remove the files still identical to
+          what was copied in, and keep (reporting) any edited since.
+          Docker/podman only. No rebuild
+      --mount-home <MOUNT_HOME>
+          Host directory to bind-mount as the environment's $HOME (created if
+          absent). The host directory itself is never copied, moved or deleted.
+          Use --no-mount-home to go back to the env-owned home. Docker/podman
+          only. No rebuild
+      --no-mount-home
+          Stop bind-mounting a host home; the environment goes back to its own
+          home. The host directory is left exactly as it is. Docker/podman only.
+          No rebuild
+      --shm-size <SIZE>
+          Set the shared memory (/dev/shm) given to the container, e.g. 4g,
+          512m. Applies from the next run; docker/podman only. No rebuild
+      --no-shm-size
+          Reset the container's shared memory to the default (2g). Docker/podman
+          only. No rebuild
+      --flagfile <FILE>
+          Replace the environment's env.flags.yaml with this file: the engine
+          flags for its `build`, `run` and `start` phases, per engine. The file
+          is validated and copied whole; it is everything, not an addition.
+          `run`/`start` flags apply from the next launch; `build` flags at the
+          next `update`. Container backends only. No rebuild
+      --no-flagfile
+          Remove the environment's env.flags.yaml, leaving no extra engine flags
+          for any phase. Container backends only. No rebuild
+      --cert-bundle <CERT_BUNDLE>
+          Replace the corporate CA bundle trusted by this environment (host path
+          to a PEM/DER file). Re-validates the certificates and triggers a
+          rebuild so the new CA is applied. Use after the corporate CA rotates
+      --no-cert-bundle
+          Stop trusting a corporate CA: drop the environment's copies of the
+          bundle and rebuild without them. The source bundle on your system is
+          never touched. Triggers a rebuild
+      --base <BASE>
+          Switch the container base image (`heavy` = ubuntu:24.04, `light` =
+          debian:bookworm-slim) and rebuild. Container backends only
+      --set-default
+          Tag this environment as the default (used when a command is given no
+          explicit --env). Writes your personal (local) default, even for a
+          system-scope env; add --system to set the machine-wide default. No
+          rebuild
+      --unset-default
+          Stop this environment being the default, leaving no personal default
+          set (add --system to clear the machine-wide one). Commands then need
+          an explicit --env. No rebuild
+      --system
+          With --set-default / --unset-default, write the machine-wide (system)
+          default instead of your personal one (requires root)
+  -h, --help
+          Print help (see more with '--help')
+
+Examples:
+  mim modify --env myenv --set-default   # make myenv your default
+  sudo mim modify --env shared --set-default --system
+  mim modify --env myenv --env-name newname   # rename it (a default follows)
+  mim modify --env myenv --dotfiles ~/mydots
+  mim modify --env myenv --mount-home ~/morloc-homes/myenv
+  mim modify --env myenv --conda-packages-file tools.conda
+  mim modify --env myenv --system-packages-file tools.apt
+  mim modify --env myenv --lang py@3.13
+  mim modify --env myenv --flagfile flags.yaml  # engine flags per phase
+
+Every setting that can be added can also be taken away. `--no-<flag>` clears
+what the corresponding flag set:
+  mim modify --env myenv --no-lang              # unpin every language
+  mim modify --env myenv --no-conda-packages-file   # drop the conda extras
+  mim modify --env myenv --no-cert-bundle       # stop trusting the corporate CA
+  mim modify --env myenv --no-mount-home        # back to the env-owned home
+  mim modify --env myenv --no-dotfiles          # take the copied dotfiles back
+  mim modify --env myenv --no-flagfile          # drop the engine flags
+  mim modify --env myenv --no-modules-file extra.txt   # drop one pin file
+  mim modify --env myenv --unset-default        # stop being the default
+
+==== --help
+Change an environment's settings (without moving its morloc version)
+
+Usage: mim modify [OPTIONS]
+
+Options:
+      --env <ENV>
+          Environment to modify (default: the default environment)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --env-name <NAME>
+          Rename the environment; a default that named it follows. Its data,
+          image and solved conda prefix stay as they are. Refused while the
+          environment is being served. Container backends only. No rebuild. The
+          reversal is renaming it back
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+      --lang <LANG>
+          Re-pin language toolchain(s): `lang` or `lang@version` (repeatable /
+          comma-separated). Triggers a rebuild at the current morloc version
+
+      --no-lang
+          Drop every pinned language, leaving the environment with no baseline
+          toolchain (languages are then provisioned on demand at `morloc make`).
+          Triggers a rebuild
+
+      --system-packages-file <SYSTEM_PACKAGES_FILE>
+          Replace the env's apt package list with the contents of this file, one
+          package per line (`#` comments and blank lines ignored). Container
+          backend only. Triggers a rebuild. To change packages, edit the file
+          and re-apply
+
+      --no-system-packages-file
+          Empty the env's apt package list. Container backend only. Triggers a
+          rebuild
+
+      --conda-packages-file <CONDA_PACKAGES_FILE>
+          Replace the env's conda package list with the contents of this file,
+          one match-spec per line (`#` comments and blank lines ignored), e.g.
+          `jq` or `hyperfine>=1.18`. Any backend. Triggers a rebuild
+
+      --no-conda-packages-file
+          Empty the env's conda package list, re-solving the world without the
+          extras. Any backend. Triggers a rebuild
+
+      --modules-file <MODULES_FILE>
+          Deposit a morloc-module pin file (`name hash` per line) into the
+          environment. The compiler resolves imports against it on demand; no
+          rebuild, no install. Repeatable
+
+      --no-modules-file <NAME>
+          Remove a deposited module-pin file by name (as shown by `mim info`),
+          e.g. `stdlib.txt`. Repeatable. Modules pinned only by that file fall
+          back to resolving at latest. No rebuild
+
+      --dotfiles <DOTFILES>
+          Directory of dotfiles to copy into the environment's home (.bashrc,
+          .vimrc, .config/...). Overwrites like `cp -rf`, and replaces any
+          previous set; docker/podman only. No rebuild
+
+      --no-dotfiles
+          Take back the copied dotfiles: remove the files still identical to
+          what was copied in, and keep (reporting) any edited since.
+          Docker/podman only. No rebuild
+
+      --mount-home <MOUNT_HOME>
+          Host directory to bind-mount as the environment's $HOME (created if
+          absent). The host directory itself is never copied, moved or deleted.
+          Use --no-mount-home to go back to the env-owned home. Docker/podman
+          only. No rebuild
+
+      --no-mount-home
+          Stop bind-mounting a host home; the environment goes back to its own
+          home. The host directory is left exactly as it is. Docker/podman only.
+          No rebuild
+
+      --shm-size <SIZE>
+          Set the shared memory (/dev/shm) given to the container, e.g. 4g,
+          512m. Applies from the next run; docker/podman only. No rebuild
+
+      --no-shm-size
+          Reset the container's shared memory to the default (2g). Docker/podman
+          only. No rebuild
+
+      --flagfile <FILE>
+          Replace the environment's env.flags.yaml with this file: the engine
+          flags for its `build`, `run` and `start` phases, per engine. The file
+          is validated and copied whole; it is everything, not an addition.
+          `run`/`start` flags apply from the next launch; `build` flags at the
+          next `update`. Container backends only. No rebuild
+
+      --no-flagfile
+          Remove the environment's env.flags.yaml, leaving no extra engine flags
+          for any phase. Container backends only. No rebuild
+
+      --cert-bundle <CERT_BUNDLE>
+          Replace the corporate CA bundle trusted by this environment (host path
+          to a PEM/DER file). Re-validates the certificates and triggers a
+          rebuild so the new CA is applied. Use after the corporate CA rotates
+
+      --no-cert-bundle
+          Stop trusting a corporate CA: drop the environment's copies of the
+          bundle and rebuild without them. The source bundle on your system is
+          never touched. Triggers a rebuild
+
+      --base <BASE>
+          Switch the container base image (`heavy` = ubuntu:24.04, `light` =
+          debian:bookworm-slim) and rebuild. Container backends only
+
+      --set-default
+          Tag this environment as the default (used when a command is given no
+          explicit --env). Writes your personal (local) default, even for a
+          system-scope env; add --system to set the machine-wide default. No
+          rebuild
+
+      --unset-default
+          Stop this environment being the default, leaving no personal default
+          set (add --system to clear the machine-wide one). Commands then need
+          an explicit --env. No rebuild
+
+      --system
+          With --set-default / --unset-default, write the machine-wide (system)
+          default instead of your personal one (requires root)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  mim modify --env myenv --set-default   # make myenv your default
+  sudo mim modify --env shared --set-default --system
+  mim modify --env myenv --env-name newname   # rename it (a default follows)
+  mim modify --env myenv --dotfiles ~/mydots
+  mim modify --env myenv --mount-home ~/morloc-homes/myenv
+  mim modify --env myenv --conda-packages-file tools.conda
+  mim modify --env myenv --system-packages-file tools.apt
+  mim modify --env myenv --lang py@3.13
+  mim modify --env myenv --flagfile flags.yaml  # engine flags per phase
+
+Every setting that can be added can also be taken away. `--no-<flag>` clears
+what the corresponding flag set:
+  mim modify --env myenv --no-lang              # unpin every language
+  mim modify --env myenv --no-conda-packages-file   # drop the conda extras
+  mim modify --env myenv --no-cert-bundle       # stop trusting the corporate CA
+  mim modify --env myenv --no-mount-home        # back to the env-owned home
+  mim modify --env myenv --no-dotfiles          # take the copied dotfiles back
+  mim modify --env myenv --no-flagfile          # drop the engine flags
+  mim modify --env myenv --no-modules-file extra.txt   # drop one pin file
+  mim modify --env myenv --unset-default        # stop being the default

@@ -5,6 +5,21 @@ items cite these as `Code: deviates F<n>`.
 
 ## Needs a ruling
 
+### F146 `mim start --force` stops the running server before validating
+SERVE-3. The start arm calls `clear_for_start` before `resolve_serve_spec`,
+env-var collection, the auth refusal and port selection, so a start those
+refuse has already stopped the old server (cli/mod.rs, Cmd::Start). Read,
+not reproduced.
+
+### F144 mim-only variables use the compiler's user prefix
+IFC-11, compiler ENV-1. `MORLOC_MIM_ENV`, `MORLOC_REAL_ZDOTDIR`,
+`MORLOC_RELEASE_TAG`, `MORLOC_LANG_SUPPORT`, `MORLOC_FHS_NIXPKGS` and
+`MORLOC_DEMOS_BASE` are read only by mim, yet carry the `MORLOC_` prefix the
+compiler reserves for its declared user settings; none is in env.tsv. Rename
+to `MIM_*`, or declare them in the compiler's table? `MIM_ENV_NAME` and
+`MORLOC_REAL_ZDOTDIR` are also spelled in shell templates and assets, outside
+`morloc-deps::envvars`.
+
 ### F64 Bridge resources encode "unset" as a sentinel
 `submit.resources` fields are required `i32`s, and the morloc runtime sends
 -1 for a resource the label leaves out. The meaning of each value is spread
@@ -18,29 +33,19 @@ ENV-7. The private home lives in each user's own data dir
 (`config::system_env_user_home`), which root's `rm` cannot reach. Sweep
 lazily, or leave them as the user's files?
 
-### F8 Apptainer does not work end to end
-ENV-4, SERVE-3/6/7. Keep it (and fix) or drop it from `--engine`? Broken:
-image build emits Docker argv and never sets `base_sif`/`layered_sif`;
-`container_exists` is always false; serve needs a `%startscript` mim never
-writes, and gets no read-only root, `MORLOC_IMMUTABLE` or shm size; `run`
-exports no `MORLOC_ENV`/`MORLOC_BUILD_HOOK`/`MORLOC_BIN`.
-
 ### F12 `abi_version` is parsed and never used
 PROV-6 (open). `MorlocVersions::abi_version` and `version::ABI_VERSION`
 are unused; doctor has no ABI check. "ABI" also names the interpreter-minor
 pin in `deps/abi.rs`. The field is required by serde, so a manifest
 that drops it (PROV-6 candidate c) is refused by this mim.
 
-### F14 `MORLOC_ENV` is the env name natively but `"container"` in OCI
+### F14 `_MORLOC_ENV` is the env name natively but `"container"` in OCI
 RUN-2. Is it the environment's name or only a flag? The compiler tests only
 non-emptiness. IFC-7 and the manual's variable list should then say
 which (`serve::oci_managed_markers`).
 
-### F16 A system default can resolve to a local environment
-ENV-5 says a system default names a system environment, but defaults are
-bare names resolved local-first, and
-`the_displayed_default_is_the_one_commands_use` asserts that on purpose.
-Also `new --system --set-default` writes the system default, `modify
+### F16 `--set-default` writes different scopes in `new` and `modify`
+ENV-5. `new --system --set-default` writes the system default, `modify
 --set-default` on a system env the caller's local one.
 
 ### F17 `view eval --allow` accepts modules that are not installed
@@ -68,25 +73,6 @@ envspec reaches this path.
 - `demos` never matches a `-local` env version, so it always falls back to
   the latest release.
 
-## Needs design (model first)
-
-### F3 Configuration-only changes are not serialized
-ENV-8. The manager takes the environment lock (DEP-4) around its solves,
-`rm`, rename, and `modify`'s rebuild from its snapshot through its
-rollback. The rest of `new`/`update`/`modify` (config record, default,
-dotfiles, home, shm, flag file, certificates) runs unlocked, so two such
-commands on one environment interleave. Ruled 2026-11-04 for `modify`'s
-rebuild; the configuration steps remain.
-
-### F5 `update` and `modify` are not atomic
-ENV-6. `update` has no rollback. `modify` rolls back only the rebuild;
-earlier changes (rename, default, dotfiles, home, shm, flag file, pins,
-certificates) stay.
-
-### F24 Configuration read-modify-write is unlocked
-ENV-8. Writes are locked and atomic, reads are not, so default, rename and
-`modify` updates can be lost; `install_flag_file` copies non-atomically.
-
 ### F65 Crates are outside the environment's solve
 DEP-3, DEP-7, DEP-8. Ruled 2026-10-14: crates join the one solved
 environment. One cargo lock per environment, resolved over a workspace of
@@ -97,6 +83,15 @@ and the ecosystem depends on it). Compiler side and evidence:
 compiler model/runtime/issues/build-and-text.md.
 
 ## Other
+
+### F8 Apptainer does not work end to end
+ENV-4, SERVE-3/6/7. Apptainer stays a backend, as ENV-4 says (user,
+2026-11-28); fixing it is its own work. Broken:
+image build emits Docker argv and never sets `base_sif`/`layered_sif`;
+the container probe answers Absent for an Apptainer serve; serve needs a `%startscript` mim never
+writes, and gets no read-only root, `_MORLOC_IMMUTABLE` or shm size; `run`
+exports no `_MORLOC_ENV`/`_MORLOC_BUILD_HOOK`/`_MORLOC_BIN`.
+Also F130.
 
 ### F10 Unverified downloads
 PROV-2. Checksummed: the compiler, the mim agent, the rust source and the
@@ -164,7 +159,7 @@ IFC-2. The envspec mim writes for `--lang` pins may carry `futhark`; IFC-2
 lists `py`, `r`, `cpp`, `rust`. The item or the writer changes. Read, not
 reproduced.
 
-### F78 morloc make with MORLOC_ENV and no hook only warns for language-only programs
+### F78 morloc make with _MORLOC_ENV and no hook only warns for language-only programs
 IFC-7. The compiler's `runSync` throws only when the program declares
 package deps (`requireHook = declaresDeps`); a program with pools and no
 deps builds with no provisioning. Compiler side. Read, not reproduced.
@@ -199,9 +194,9 @@ pixi with no conflict check. Read, not reproduced.
 
 ### F86 Serves and frozen images never run the hook under the immutable mark
 DEP-10, IFC-3. The hook now refuses, before writing, a sync under
-MORLOC_IMMUTABLE that would solve or needs a binding rebuilt. But mim never
+_MORLOC_IMMUTABLE that would solve or needs a binding rebuilt. But mim never
 sets the mark together with the hook: serves and frozen images export no
-MORLOC_ENV/MORLOC_BUILD_HOOK, so a `morloc make` there builds with no
+_MORLOC_ENV/_MORLOC_BUILD_HOOK, so a `morloc make` there builds with no
 provisioning instead of being refused. IFC-3's "editable honored only where
 not immutable" is then moot: any new local is a world change and refused.
 Once the hook does run there, a world whose solve record is gone and whose
@@ -230,7 +225,8 @@ has no agent check. Read, not reproduced.
 PROV-5. Apptainer exports MORLOC_BIN_LINK_DIR under the host home, which
 the agent's `morloc init` honors; neither apptainer nor native init sets
 CARGO_HOME, so cargo's registry may land in `~/.cargo` unless the rust
-activation sets it. Read, not reproduced.
+activation sets it. A native `mim run -- morloc init` sets no
+`MORLOC_BIN_LINK=off`, so it links into `~/.local/bin`. Read, not reproduced.
 
 ### F99 run does not always use the user's directory
 RUN-1. Apptainer puts a host-wide link dir ahead of the env's programs on
@@ -247,7 +243,9 @@ reproduced.
 ### F101 Apptainer forwards the whole host environment
 RUN-5. `build_apptainer_args` and `serve_apptainer_instance` emit no
 `--cleanenv`, so every host variable crosses into apptainer runs, shells and
-serves. Also unclear: a one-shot `--flagfile` replaces the env's flag file.
+serves, including the caller's `_MORLOC_*`, `MORLOC_RUNTIME_DIR`,
+`MORLOC_MCP_TOKEN` and `MORLOC_EVAL_AUTH` (a build in env A can run env N's
+hook). Also unclear: a one-shot `--flagfile` replaces the env's flag file.
 Read, not reproduced.
 
 ### F104 The in-env solve's CONDA_SSL_VERIFY is scrubbed
@@ -277,8 +275,7 @@ function can read it. Compiler side. Read, not reproduced.
 ### F114 Freeze writes the environment's home and mounts it read-write
 FRZ-4. Before validating the programs, freeze creates the env home
 (`ensure_env_home`) and runs them with the environment mounted read-write,
-so a program's `--help` can write into it. It also takes no environment
-lock, so a concurrent install can be captured half-written (see F3).
+so a program's `--help` can write into it.
 
 ### F116 The slim cut keeps build-phase packages missing from its name list
 FRZ-8. `prune::BUILD_ONLY_STEMS` is a fixed list and lang-support's `phase`
@@ -301,3 +298,98 @@ For a compiler without `bindings_check` (IFC-10), `abi::shim_defects`
 `python_shim_minor` drops the free-threaded `t` from the cpython tag, so a
 cpython-313t binding passes against a regular 3.13. Compilers with the
 check are judged by the compiler.
+
+### F128 The SELinux relabel guard blocks only `/`, `/tmp`, `/var/tmp`
+`selinux::is_unsafe_system_path`; `/etc`, `/usr`, `/var`, `/home` pass, and
+`normalize` does not resolve `..`. `mim run` from `/etc` on an enforcing
+host relabels it. Read.
+
+### F130 `rm` of a serving Apptainer env never stops the instance
+`container::probe` answers Absent for Apptainer, so `remove_engine_object`
+returns without stopping and the data dir is deleted under it. See F8. Read.
+
+### F133 `install` of a path outside the cwd fails in a container env
+`mim install /abs/path` or `../x` passes the host path to `morloc envspec`
+and `morloc make` inside the container, where only the cwd is mounted (at
+/work). Read (cli/mod.rs install arm).
+
+### F135 An Apptainer serve is not immutable
+`serve_apptainer_instance` sets no `_MORLOC_IMMUTABLE`, no home mount, no
+read-only root and no shm size, so a build in a served env may provision
+into the live runtime. SERVE-6; part of F8. Read.
+
+### F137 `doctor` on a system env can create the system data root
+`config::dir_writable` creates a missing directory to probe it, and
+native doctor calls it on `data_dir(Scope::System)`, so a doctor run with
+write access creates `/usr/local/share/morloc`. A check must change
+nothing. Read.
+
+### F138 A symlinked home is relabelled under SELinux
+RUN-1. The work dir is `current_dir()` (a physical path) but `HOME` is
+compared raw (`runner/launch.rs` `work_mount_labels`, `selinux.rs`
+`is_safe_to_relabel`, and `paths.rs` for `--mount-home`). With `/home` a
+link to `/var/home` (Silverblue, CoreOS) a run or capture from home gets
+`:z` on the whole home. RUN-1's text also names only run and shell, and
+says an unsafe directory is mounted unlabelled where the code refuses all
+but the home. Read.
+
+### F139 A script-provisioned language is refused only after provisioning
+`mim new --lang futhark` on apptainer (or native) writes config.json and
+the creation marker and provisions the runtime before `requirements.rs`
+refuses the language: which languages install by script is known only from
+the runtime's lang-support table. With `--no-init` the refusal never runs.
+Read.
+
+### F150 A docker context is one store per name
+SERVE-3. The recorded endpoint names a context, not where it points:
+`docker context update` of the same name to another daemon reads as the
+same store, so that daemon's "no such container" drops a live serve's
+record. `DOCKER_HOST=<the default socket>` and the default context compare
+unequal (unknown, safe). Read.
+
+### F151 `rm` without a serve record deletes data under an unrecorded serve
+SERVE-3, ENV-7. After `stop --forget`, or when a container of the env's
+name runs that no record names, `rm` removes the environment's data and
+volume under it; only an in-use image refusal may stop it. Read.
+
+### F152 An apptainer serve is known by its instance name alone
+SERVE-3. Apptainer instances carry no label, so `served` takes any
+instance of the recorded name for the serve, though another may have taken
+the name since: `stop` or `start --force` then stops that instance.
+Read.
+
+### F153 A port conflict at `start` is never explained
+`container_run` inherits stderr, so `serve_environment`'s
+`run_err` is empty and its "port is already in use" message never shows.
+Read.
+
+### F154 An env.yaml's name is not checked against its directory
+ENV-1. `read_env_config` takes the `name:` an env.yaml holds without
+comparing it with the directory it was found under, so `info` shows one
+name for an environment commands know by another. Read.
+
+### F160 An unreadable user config is passed over in silence
+No item says what an unreadable config means. `active_backend` reads a
+user config it cannot parse or open as
+setting nothing, so `new` takes the machine-wide engine, or detects one,
+without mentioning the broken file. Read.
+
+### F168 Each part-way change has its own record and reporter
+ENV-6. The rebuild mark (changing.rs), the build hook's install mark
+(envstore::interrupted_solve), the pin-removal journal
+(inputs::removal_pending) and the dotfiles pending record are separate,
+wired together by hand in environment::part_way; require_deposited and
+deposit_snapshot_files each patch around the pin journal. One
+per-environment record of the requested change, replayed on re-run, would
+replace them. Design question, not yet a bug.
+
+### F169 Old-format records are still read
+Pre-v1 no-back-compat ruling. env.json is still read beside env.yaml
+(config::read_env_config, creating::has_record, environment.rs) and
+expose.yaml beside views.yaml (config::env_views_path_legacy). Read.
+
+### F170 A part-way program install is not reported
+ENV-6. `mim install` clears its mark once its rebuild finishes; the program
+build after it (`morloc install`/`make --install`: launchers, manifests)
+is marked only in its dependency solve. Not checked whether the
+compiler's install is atomic. Read.

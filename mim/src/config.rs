@@ -137,9 +137,13 @@ pub mod test_roots {
         ROOT.with(|r| *r.borrow_mut() = Some(base.to_path_buf()));
     }
 
+    /// The scope root of a test: under its own `set` base, else under a
+    /// directory that does not exist, so a test that forgot to set one fails
+    /// rather than reading or writing the user's own trees.
     pub(super) fn get(scope: Scope, kind: &str) -> Option<PathBuf> {
         let tag = match scope { Scope::Local => "local", Scope::System => "system" };
-        ROOT.with(|r| r.borrow().as_ref().map(|b| b.join(tag).join(kind)))
+        let base = ROOT.with(|r| r.borrow().clone()).unwrap_or_else(|| PathBuf::from("/nonexistent/mim-test-roots"));
+        Some(base.join(tag).join(kind))
     }
 }
 
@@ -202,8 +206,8 @@ pub fn data_dir(scope: Scope) -> PathBuf {
 
 /// The caller's own `$HOME` for runs in system environment `name`, which they
 /// may use but not write.
-pub fn system_env_user_home(name: &str) -> PathBuf {
-    data_dir(Scope::Local).join("system-homes").join(name)
+pub fn system_env_user_home(name: &str) -> Result<PathBuf> {
+    Ok(data_dir(Scope::Local).join("system-homes").join(env_id(Scope::System, name)?))
 }
 
 pub fn env_config_dir(scope: Scope, name: &str) -> PathBuf {
@@ -244,8 +248,80 @@ pub fn env_flags_yaml_path(scope: Scope, name: &str) -> PathBuf {
     env_config_dir(scope, name).join("env.flags.yaml")
 }
 
-pub fn env_data_dir(scope: Scope, name: &str) -> PathBuf {
-    data_dir(scope).join("environments").join(name)
+/// The file holding the id of environment `name`, which keys its data
+/// directory and engine objects so that a rename moves only its config
+/// directory.
+pub fn env_id_path(scope: Scope, name: &str) -> PathBuf {
+    env_config_dir(scope, name).join("id")
+}
+
+pub fn env_id(scope: Scope, name: &str) -> Result<String> {
+    env_id_if_any(scope, name)?.ok_or_else(|| {
+        ManagerError::EnvError(format!(
+            "environment '{name}' has no id in {}; it was made by an older mim. Remove it with \
+             `mim rm {name}` and create it again.",
+            env_id_path(scope, name).display()
+        ))
+    })
+}
+
+/// The id of environment `name`, or `None` when it has no id file.
+pub fn env_id_if_any(scope: Scope, name: &str) -> Result<Option<String>> {
+    let path = env_id_path(scope, name);
+    match fs::read_to_string(&path) {
+        Ok(id) if valid_env_id(id.trim()) => Ok(Some(id.trim().to_string())),
+        Ok(_) => Err(ManagerError::EnvError(format!("{} does not hold an environment id", path.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(ManagerError::EnvError(format!("cannot read {}: {e}", path.display()))),
+    }
+}
+
+pub(crate) fn write_env_id(scope: Scope, name: &str, id: &str) -> Result<()> {
+    write_file_atomic(&env_id_path(scope, name), id.as_bytes())
+}
+
+pub(crate) fn valid_env_id(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The environment of id `id`, as its scope and name. A system scope's
+/// default names only a system environment, so `scopes` limits the search.
+/// Two environments sharing an id (a copied config directory) are refused.
+pub fn find_env_by_id(id: &str, scopes: &[Scope]) -> Result<Option<(Scope, String)>> {
+    let mut found = Vec::new();
+    for &scope in scopes {
+        for name in list_env_names(scope) {
+            if env_id_if_any(scope, &name).ok().flatten().as_deref() == Some(id) {
+                found.push((scope, name));
+            }
+        }
+    }
+    if found.len() > 1 {
+        let names: Vec<String> = found.iter().map(|(_, n)| format!("'{n}'")).collect();
+        return Err(ManagerError::EnvError(format!(
+            "environments {} share the id {id}; one was copied by hand. Remove the copy.",
+            names.join(" and ")
+        )));
+    }
+    Ok(found.pop())
+}
+
+/// A fresh environment id.
+pub(crate) fn new_env_id() -> Result<String> {
+    use std::io::Read;
+    let mut bytes = [0u8; 8];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| ManagerError::EnvError(format!("cannot read /dev/urandom: {e}")))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn env_data_dir_of(scope: Scope, id: &str) -> PathBuf {
+    data_dir(scope).join("environments").join(id)
+}
+
+pub fn env_data_dir(scope: Scope, name: &str) -> Result<PathBuf> {
+    Ok(env_data_dir_of(scope, &env_id(scope, name)?))
 }
 
 /// Path to an environment's exposure config (which modules are served, and how).
@@ -300,13 +376,22 @@ fn read_yaml_config<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     })
 }
 
-pub fn read_active_config() -> Option<Config> {
-    let local_path = config_path(Scope::Local);
-    if let Ok(cfg) = read_config::<Config>(&local_path) {
-        return Some(cfg);
+/// The default backend: the user's config's, else the machine-wide one's.
+pub fn active_backend() -> Option<Backend> {
+    [Scope::Local, Scope::System]
+        .into_iter()
+        .find_map(|scope| read_config::<Config>(&config_path(scope)).ok().and_then(|c| c.backend))
+}
+
+/// The config of `scope` alone, to change one of its settings: empty when it
+/// has none, an error when it cannot be read, so that a change never
+/// replaces what it could not read.
+pub fn read_scope_config(scope: Scope) -> Result<Config> {
+    let path = config_path(scope);
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+        _ => read_config(&path),
     }
-    let system_path = config_path(Scope::System);
-    read_config::<Config>(&system_path).ok()
 }
 
 /// Read an environment's config. Prefers env.yaml; falls back to legacy
@@ -319,7 +404,7 @@ pub fn read_env_config(scope: Scope, name: &str) -> Result<EnvironmentConfig> {
     if !env_listed(scope, name) {
         return Err(ManagerError::ConfigNotFound(yaml_path.display().to_string()));
     }
-    let ec = if yaml_path.is_file() {
+    let mut ec: EnvironmentConfig = if yaml_path.is_file() {
         read_yaml_config(&yaml_path)?
     } else {
         let json_path = env_config_path_legacy_json(scope, name);
@@ -329,6 +414,7 @@ pub fn read_env_config(scope: Scope, name: &str) -> Result<EnvironmentConfig> {
             return Err(ManagerError::ConfigNotFound(yaml_path.display().to_string()));
         }
     };
+    ec.name = name.to_string();
     migrate_env_config(ec)
 }
 
@@ -363,6 +449,21 @@ fn migrate_env_config(mut ec: EnvironmentConfig) -> Result<EnvironmentConfig> {
             // cross-architecture image, so the version is bumped to make that
             // record refuse to load there.
             4 => ec.schema_version = 5,
+            // v5 -> v6 (PROV-11): the variables mim shares with the compiler and
+            // its agent were renamed; every older environment must be rebuilt.
+            // A v5 mim refuses a v6 record rather than launching it.
+            5 => {
+                ec.rebuild_required = Some(
+                    "was built by a mim that predates the current environment-variable names, \
+                     so its compiler or dependency agent may not see this mim's settings"
+                        .to_string(),
+                );
+                ec.schema_version = 6;
+            }
+            // v6 -> v7: the data directory and engine objects are keyed by the
+            // id beside the record, which takes the name from its directory.
+            // A v6 mim refuses a v7 record rather than misreading it.
+            6 => ec.schema_version = 7,
             v => {
                 return Err(ManagerError::EnvError(format!(
                     "environment '{}' uses env schema v{v} with no migration path to v{}; \
@@ -391,6 +492,17 @@ fn migrate_env_config(mut ec: EnvironmentConfig) -> Result<EnvironmentConfig> {
 // ======================================================================
 
 pub fn write_config<T: serde::Serialize>(path: &Path, val: &T) -> Result<()> {
+    let json = serde_json::to_vec(val).map_err(|e| ManagerError::ConfigParseError {
+        path: path.display().to_string(),
+        msg: e.to_string(),
+    })?;
+    write_file_atomic(path, &json)
+}
+
+/// Replace `path` with `bytes`, under its lock, by writing a temp file and
+/// renaming it over, so that a reader or an interruption sees the old file
+/// or the new one, never part of either.
+fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().unwrap();
     fs::create_dir_all(dir).map_err(|e| ManagerError::ConfigParseError {
         path: path.display().to_string(),
@@ -400,13 +512,8 @@ pub fn write_config<T: serde::Serialize>(path: &Path, val: &T) -> Result<()> {
 
     let lock_path = format!("{}.lock", path.display());
     with_file_lock(&lock_path, || {
-        // Atomic write: temp file then rename
         let tmp_path = path.with_extension("tmp");
-        let json = serde_json::to_vec(val).map_err(|e| ManagerError::ConfigParseError {
-            path: path.display().to_string(),
-            msg: e.to_string(),
-        })?;
-        fs::write(&tmp_path, &json).map_err(|e| ManagerError::ConfigParseError {
+        fs::write(&tmp_path, bytes).map_err(|e| ManagerError::ConfigParseError {
             path: path.display().to_string(),
             msg: e.to_string(),
         })?;
@@ -421,31 +528,11 @@ pub fn write_config<T: serde::Serialize>(path: &Path, val: &T) -> Result<()> {
 
 /// Atomically write a YAML config file with locking, mirroring `write_config`.
 fn write_yaml_config<T: serde::Serialize>(path: &Path, val: &T) -> Result<()> {
-    let dir = path.parent().unwrap();
-    fs::create_dir_all(dir).map_err(|e| ManagerError::ConfigParseError {
+    let yaml = serde_yaml::to_string(val).map_err(|e| ManagerError::ConfigParseError {
         path: path.display().to_string(),
         msg: e.to_string(),
     })?;
-    best_effort_chmod(dir, 0o755);
-
-    let lock_path = format!("{}.lock", path.display());
-    with_file_lock(&lock_path, || {
-        let tmp_path = path.with_extension("tmp");
-        let yaml = serde_yaml::to_string(val).map_err(|e| ManagerError::ConfigParseError {
-            path: path.display().to_string(),
-            msg: e.to_string(),
-        })?;
-        fs::write(&tmp_path, yaml.as_bytes()).map_err(|e| ManagerError::ConfigParseError {
-            path: path.display().to_string(),
-            msg: e.to_string(),
-        })?;
-        fs::rename(&tmp_path, path).map_err(|e| ManagerError::ConfigParseError {
-            path: path.display().to_string(),
-            msg: e.to_string(),
-        })?;
-        best_effort_chmod(path, 0o644);
-        Ok(())
-    })
+    write_file_atomic(path, yaml.as_bytes())
 }
 
 /// Write an environment config to env.yaml. If a legacy env.json exists from
@@ -466,13 +553,44 @@ pub fn env_serve_runtime_path(scope: Scope, name: &str) -> PathBuf {
 }
 
 /// Read the runtime serve-record, or `None` if absent/unreadable.
-pub fn read_serve_runtime(scope: Scope, name: &str) -> Option<ServeRuntime> {
+/// SERVE-3: a record that is not one this mim writes names no store, so it
+/// is refused, naming what it says it started.
+pub fn read_serve_runtime(scope: Scope, name: &str) -> Result<Option<ServeRuntime>> {
     let p = env_serve_runtime_path(scope, name);
-    if p.is_file() {
-        read_config(&p).ok()
-    } else {
-        None
-    }
+    let bytes = match fs::read(&p) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(ManagerError::EnvError(format!("cannot read {}: {e}", p.display()))),
+    };
+    serde_json::from_slice(&bytes).map(Some).map_err(|_| unreadable_serve_record(name, &p, &bytes))
+}
+
+fn unreadable_serve_record(env: &str, path: &Path, bytes: &[u8]) -> ManagerError {
+    let handle = serde_json::from_slice::<serde_json::Value>(bytes).ok().and_then(|v| v.get("handle").cloned());
+    let field = |k: &str| handle.as_ref().and_then(|h| h.get(k)).and_then(|v| v.as_str()).map(str::to_string);
+    let stop = match (field("engine"), field("name")) {
+        (Some(engine), Some(container)) if engine == "apptainer" => {
+            format!(" Its server is apptainer instance {container}; stop it with `apptainer instance stop {container}`.")
+        }
+        (Some(engine), Some(container)) => {
+            format!(" Its server is {engine} container {container}; stop it with `{engine} stop {container}`.")
+        }
+        _ => match handle.as_ref().and_then(|h| h.get("pgid")).and_then(|v| v.as_u64()) {
+            Some(pgid) => format!(" Its server is the process group {pgid}; check it before you stop it."),
+            None => String::new(),
+        },
+    };
+    ManagerError::EnvError(format!(
+        "the serve record of '{env}' ({}) is not one this mim can read; a record from before mim recorded \
+         a server's container store is not, so mim cannot tell whether its server is running.{stop} Then \
+         run `mim stop --forget --env {env}` to drop the record.",
+        path.display()
+    ))
+}
+
+/// Whether environment `name` has a serve record, readable or not.
+pub fn serve_record_exists(scope: Scope, name: &str) -> bool {
+    env_serve_runtime_path(scope, name).is_file()
 }
 
 /// Write the runtime serve-record (JSON).
@@ -572,7 +690,7 @@ pub fn find_env_scope(name: &str) -> Result<Scope> {
 /// Whether `name` is an environment of `scope` under exactly that spelling. A
 /// path test alone would let `FOO` find `foo` on a case-folding filesystem,
 /// while every engine name derived from `FOO` names nothing.
-fn env_listed(scope: Scope, name: &str) -> bool {
+pub(crate) fn env_listed(scope: Scope, name: &str) -> bool {
     list_env_names(scope).iter().any(|n| n == name)
 }
 
@@ -617,7 +735,10 @@ pub fn read_flag_config(scope: Scope, name: &str) -> Result<FlagConfig> {
 /// [`read_flag_config`]; unlike it, a missing file is an error, since a path
 /// the user named should exist.
 pub fn read_flag_file(path: &Path) -> Result<FlagConfig> {
-    let mut cfg: FlagConfig = read_yaml_config(path)?;
+    check_flag_config(read_yaml_config(path)?)
+}
+
+fn check_flag_config(mut cfg: FlagConfig) -> Result<FlagConfig> {
     expand_flag_config(&mut cfg);
     for section in [&cfg.build, &cfg.run, &cfg.start] {
         for list in [&section.all, &section.docker, &section.podman, &section.apptainer] {
@@ -648,17 +769,16 @@ pub fn reject_platform_flag(flags: &[String]) -> Result<()> {
 /// place, then copied byte for byte: the user wrote it, comments and all, and
 /// a re-rendering would lose those.
 pub fn install_flag_file(src: &Path, dst: &Path) -> Result<()> {
-    read_flag_file(src)?;
-    let dir = dst.parent().unwrap();
-    fs::create_dir_all(dir).map_err(|e| ManagerError::ConfigParseError {
-        path: dst.display().to_string(),
+    // The bytes checked are the bytes installed.
+    let bytes = fs::read(src).map_err(|e| ManagerError::ConfigParseError {
+        path: src.display().to_string(),
         msg: e.to_string(),
     })?;
-    fs::copy(src, dst).map_err(|e| ManagerError::ConfigParseError {
-        path: dst.display().to_string(),
-        msg: format!("cannot copy {}: {e}", src.display()),
-    })?;
-    Ok(())
+    check_flag_config(serde_yaml::from_slice(&bytes).map_err(|e| ManagerError::ConfigParseError {
+        path: src.display().to_string(),
+        msg: e.to_string(),
+    })?)?;
+    write_file_atomic(dst, &bytes)
 }
 
 /// Remove the environment's flag file. Returns whether there was one.
@@ -768,6 +888,29 @@ where
 
 fn best_effort_chmod(path: &Path, mode: u32) {
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+}
+
+/// The flag configuration an invocation runs under: the file named with
+/// `--flagfile`, or the environment's own env.flags.yaml. A one-shot file
+/// replaces the persisted one whole for this invocation, the way `modify
+/// --flagfile` replaces it for good.
+pub(crate) fn flag_source(scope: Scope, name: &str, flagfile: Option<&str>) -> Result<FlagConfig> {
+    match flagfile {
+        Some(path) => read_flag_file(std::path::Path::new(path)),
+        None => read_flag_config(scope, name),
+    }
+}
+
+/// Install `flagfile`, if given, as the environment's env.flags.yaml.
+pub(crate) fn install_env_flagfile(scope: Scope, name: &str, flagfile: Option<&str>) -> Result<()> {
+    if let Some(f) = flagfile {
+        install_flag_file(
+            std::path::Path::new(f),
+            &env_flags_yaml_path(scope, name),
+        )?;
+        eprintln!("Installed {f} as the engine flag file of '{name}'.");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -934,6 +1077,16 @@ mod tests {
         assert_eq!(migrated.container_arch().unwrap(), crate::arch::Arch::host().unwrap());
     }
 
+    /// PROV-11: a v5 record predates the `_MORLOC_` names and must be rebuilt.
+    #[test]
+    fn v5_record_migrates_to_v6_marked_for_rebuild() {
+        let mut ec = parse(V1_YAML);
+        ec.schema_version = 5;
+        let migrated = migrate_env_config(ec).expect("v5 migrates");
+        assert_eq!(migrated.schema_version, CURRENT_ENV_SCHEMA);
+        assert!(migrated.rebuild_required.is_some());
+    }
+
     #[test]
     fn arch_round_trips_through_yaml_in_its_canonical_spelling() {
         let mut ec = parse(V1_YAML);
@@ -1059,5 +1212,224 @@ mod tests {
         assert!(read_env_inputs(Scope::Local, "e").is_err());
         fs::remove_file(&p).unwrap();
         assert!(read_env_inputs(Scope::Local, "e").unwrap().lang_pins.is_empty());
+    }
+
+    #[test]
+    fn config_json_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let cfg = Config {
+            default_id: Some("0123456789abcdef".to_string()),
+            backend: Some(Backend::Container(ContainerEngine::Docker)),
+        };
+        write_config(&path, &cfg).unwrap();
+        let cfg2: Config = read_config(&path).unwrap();
+        assert_eq!(cfg2.default_id.as_deref(), Some("0123456789abcdef"));
+        assert_eq!(cfg2.backend, Some(Backend::Container(ContainerEngine::Docker)));
+    }
+
+    #[test]
+    fn config_read_missing_returns_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nonexistent.json");
+        let result = read_config::<Config>(&path);
+        assert!(matches!(result, Err(ManagerError::ConfigNotFound(_))));
+    }
+
+    #[test]
+    fn config_read_invalid_json_returns_parse_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.json");
+        fs::write(&path, "not json at all").unwrap();
+        let result = read_config::<Config>(&path);
+        assert!(matches!(result, Err(ManagerError::ConfigParseError { .. })));
+    }
+
+    #[test]
+    fn env_config_json_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("env.json");
+        let ec = EnvironmentConfig {
+            schema_version: crate::types::CURRENT_ENV_SCHEMA,
+            name: "test".to_string(),
+            base_image: "ghcr.io/morloc-project/morloc/morloc-full:0.67.0".to_string(),
+            original_image: None,
+            dockerfile: None,
+            content_hash: None,
+            built_image: None,
+            singularity_def: None,
+            def_content_hash: None,
+            base_sif: None,
+            layered_sif: None,
+            backend: Backend::Container(ContainerEngine::Podman),
+            shm_size: "1g".to_string(),
+            morloc_version: Some(Version::new(0, 67, 0)),
+            system_packages: Vec::new(),
+            conda_packages: Vec::new(),
+            dev: None,
+            local_runtime: None,
+            cert_bundle: None,
+            cert_fingerprints: Vec::new(),
+            mount_home: None,
+            arch: None,
+            rebuild_required: None,
+        };
+        write_config(&path, &ec).unwrap();
+        let ec2: EnvironmentConfig = read_config(&path).unwrap();
+        assert_eq!(ec2.name, "", "the name is the directory's, not the record's");
+        assert_eq!(ec2.shm_size, "1g");
+        assert_eq!(ec2.morloc_version, Some(Version::new(0, 67, 0)));
+    }
+
+    #[test]
+    fn a_flagfile_is_validated_then_copied_verbatim() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("flags.yaml");
+        let dst = dir.path().join("env").join("env.flags.yaml");
+        let text = "# keep the GPU\nrun:\n  apptainer:\n    - --nv\n";
+        std::fs::write(&src, text).unwrap();
+        install_flag_file(&src, &dst).unwrap();
+        // The bytes travel unchanged, comments included: the file is the
+        // user's, not a rendering of it.
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), text);
+        assert_eq!(
+            read_flag_file(&dst).unwrap().materialize(Phase::Run, ContainerEngine::Apptainer),
+            vec!["--nv"]
+        );
+    }
+
+    #[test]
+    fn a_flagfile_that_breaks_the_schema_is_refused_before_anything_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("flags.yaml");
+        let dst = dir.path().join("env.flags.yaml");
+        std::fs::write(&src, "runn:\n  podman:\n    - --nv\n").unwrap();
+        let err = install_flag_file(&src, &dst).unwrap_err().to_string();
+        assert!(err.contains("runn"), "got: {err}");
+        assert!(!dst.exists());
+        // A missing source is an error naming the path, not an empty config.
+        let err = read_flag_file(&dir.path().join("nope.yaml")).unwrap_err().to_string();
+        assert!(err.contains("nope.yaml"), "got: {err}");
+    }
+
+    #[test]
+    fn env_config_yaml_round_trip_with_apptainer_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        // Use a temp env dir layout. write_env_config takes (scope, name) and
+        // pins to env_config_path; we use the lower-level write helper
+        // to keep the test hermetic.
+        let path = dir.path().join("env.yaml");
+        let ec = EnvironmentConfig {
+            schema_version: crate::types::CURRENT_ENV_SCHEMA,
+            name: "dnd".to_string(),
+            base_image: "ghcr.io/morloc-project/morloc/morloc-full:0.85.0".to_string(),
+            original_image: None,
+            dockerfile: None,
+            content_hash: None,
+            built_image: None,
+            singularity_def: Some("recipe.def".to_string()),
+            def_content_hash: Some("deadbeef".to_string()),
+            base_sif: Some("/data/dnd/sif/base.sif".to_string()),
+            layered_sif: Some("/data/dnd/sif/layered.sif".to_string()),
+            backend: Backend::Container(ContainerEngine::Apptainer),
+            shm_size: "512m".to_string(),
+            morloc_version: Some(Version::new(0, 85, 0)),
+            system_packages: Vec::new(),
+            conda_packages: Vec::new(),
+            dev: None,
+            local_runtime: None,
+            cert_bundle: None,
+            cert_fingerprints: Vec::new(),
+            mount_home: None,
+            arch: None,
+            rebuild_required: None,
+        };
+        let yaml = serde_yaml::to_string(&ec).unwrap();
+        std::fs::write(&path, yaml).unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let ec2: EnvironmentConfig = serde_yaml::from_str(&raw).unwrap();
+        assert_eq!(ec2.engine().unwrap(), ContainerEngine::Apptainer);
+        assert_eq!(ec2.singularity_def.as_deref(), Some("recipe.def"));
+        assert_eq!(ec2.base_sif.as_deref(), Some("/data/dnd/sif/base.sif"));
+        assert_eq!(ec2.layered_sif.as_deref(), Some("/data/dnd/sif/layered.sif"));
+        assert_eq!(ec2.def_content_hash.as_deref(), Some("deadbeef"));
+    }
+
+    #[test]
+    fn env_config_json_back_compat_reads_without_apptainer_fields() {
+        // Legacy env.json (created before the new fields were added) must
+        // still deserialize. Use the existing JSON read path.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("env.json");
+        let legacy = r#"{
+            "name": "legacy",
+            "base_image": "ghcr.io/morloc-project/morloc/morloc-full:0.67.0",
+            "engine": "podman",
+            "shm_size": "512m"
+        }"#;
+        std::fs::write(&path, legacy).unwrap();
+        let ec: EnvironmentConfig = read_config(&path).unwrap();
+        assert_eq!(ec.engine().unwrap(), ContainerEngine::Podman);
+        assert!(ec.singularity_def.is_none());
+        assert!(ec.base_sif.is_none());
+        assert!(ec.layered_sif.is_none());
+    }
+
+    /// A record written before toolchain paths were pinned gets them on read,
+    /// so an existing environment is fixed without a re-solve.
+    #[test]
+    fn a_recorded_bare_compiler_is_pinned_on_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        test_roots::set(tmp.path());
+        let prefix = tmp.path().join("prefix");
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        std::fs::write(prefix.join("bin/arm64-apple-darwin20.0.0-clang"), "").unwrap();
+        let p = prefix.display().to_string();
+        let rt = NativeRuntime {
+            activation_env: vec![
+                ("CONDA_PREFIX".to_string(), p.clone()),
+                ("CC".to_string(), "arm64-apple-darwin20.0.0-clang".to_string()),
+                ("CONDA_SHLVL".to_string(), "1".to_string()),
+                ("CONDA_BACKUP_CC".to_string(), "arm64-apple-darwin20.0.0-clang".to_string()),
+            ],
+            manager_version: None,
+            morloc_bin: None,
+            fhs_wrapper: None,
+            stale_capture: false,
+        };
+        write_native_runtime(Scope::Local, "n", &rt).unwrap();
+        let read = read_native_runtime(Scope::Local, "n").unwrap();
+        assert!(
+            read.activation_env
+                .contains(&("CC".to_string(), format!("{p}/bin/arm64-apple-darwin20.0.0-clang"))),
+            "{:?}",
+            read.activation_env
+        );
+        assert!(read.stale_capture, "a backup equal to its variable's value marks a double activation");
+        assert!(
+            !read.activation_env.iter().any(|(k, _)| k == "CONDA_SHLVL" || k.starts_with("CONDA_BACKUP_")),
+            "{:?}",
+            read.activation_env
+        );
+    }
+
+    /// A flag file is installed whole or not at all: the file in place is
+    /// replaced, never rewritten, and an invalid one leaves it as it was.
+    #[test]
+    fn a_flag_file_is_installed_whole_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("env/env.flags.yaml");
+        let src = dir.path().join("new.yaml");
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::write(&dst, "run:\n  all: [--old]\n").unwrap();
+        let held = dir.path().join("held");
+        fs::hard_link(&dst, &held).unwrap();
+        fs::write(&src, "run:\n  all: [--new]\n").unwrap();
+        install_flag_file(&src, &dst).unwrap();
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "run:\n  all: [--new]\n");
+        assert_eq!(fs::read_to_string(&held).unwrap(), "run:\n  all: [--old]\n", "replaced, not rewritten");
+        fs::write(&src, "run:\n  all: [--platform=linux/arm64]\n").unwrap();
+        assert!(install_flag_file(&src, &dst).is_err());
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "run:\n  all: [--new]\n");
     }
 }

@@ -1,0 +1,103 @@
+==== -h
+Rebuild an environment (optionally moving its morloc version)
+
+Usage: mim update [OPTIONS]
+
+Options:
+      --env <ENV>
+          Environment to update (default: the default environment)
+  -v, --verbose
+          Print container commands to stderr before executing
+      --json
+          Output machine-readable JSON instead of human-readable text
+      --morloc-version <MORLOC_VERSION>
+          Move this environment to a specific morloc version, then re-solve and
+          rebuild. Omit to keep the environment's current morloc version
+      --latest
+          Move this environment to the newest morloc release, then re-solve and
+          rebuild
+      --reinit
+          Discard what was built and rebuild from the environment's settings and
+          installed programs: the solved toolchain, its lock, the scratch builds
+          and the language bindings all go, then everything is solved and built
+          again. Repairs a stale or half-built environment
+      --ignore-module-compat
+          Proceed even if an installed module declares a morloc-version range
+          that excludes the target compiler. Without this, such a conflict
+          aborts the update (leaving the environment untouched)
+  -x, --engine-arg <ENGINE_ARG>
+          One-shot engine flag for this rebuild's image build, appended to
+          env.flags.yaml `build.<engine>` (repeatable; not persisted). Forces
+          the rebuild even when the requirements are unchanged. Container
+          backends only
+  -h, --help
+          Print help
+
+Examples:
+  mim update                        # re-solve/rebuild at the current version
+  mim update --env myenv
+  mim update --env myenv --reinit           # discard the solve and rebuild from
+  scratch
+  mim update --env myenv --latest           # move to the newest release
+  mim update --env myenv --morloc-version 0.98.0   # move to a specific version
+  mim update --env myenv -x --no-cache      # rebuild with an engine build flag
+
+Persistent build flags belong in the env's env.flags.yaml `build:` section.
+Without --latest/--morloc-version, the environment keeps its current morloc
+version; changing settings (packages, dotfiles, default) is `mim modify`.
+
+==== --help
+Rebuild an environment (optionally moving its morloc version)
+
+Usage: mim update [OPTIONS]
+
+Options:
+      --env <ENV>
+          Environment to update (default: the default environment)
+
+  -v, --verbose
+          Print container commands to stderr before executing
+
+      --json
+          Output machine-readable JSON instead of human-readable text
+
+      --morloc-version <MORLOC_VERSION>
+          Move this environment to a specific morloc version, then re-solve and
+          rebuild. Omit to keep the environment's current morloc version
+
+      --latest
+          Move this environment to the newest morloc release, then re-solve and
+          rebuild
+
+      --reinit
+          Discard what was built and rebuild from the environment's settings and
+          installed programs: the solved toolchain, its lock, the scratch builds
+          and the language bindings all go, then everything is solved and built
+          again. Repairs a stale or half-built environment
+
+      --ignore-module-compat
+          Proceed even if an installed module declares a morloc-version range
+          that excludes the target compiler. Without this, such a conflict
+          aborts the update (leaving the environment untouched)
+
+  -x, --engine-arg <ENGINE_ARG>
+          One-shot engine flag for this rebuild's image build, appended to
+          env.flags.yaml `build.<engine>` (repeatable; not persisted). Forces
+          the rebuild even when the requirements are unchanged. Container
+          backends only
+
+  -h, --help
+          Print help
+
+Examples:
+  mim update                        # re-solve/rebuild at the current version
+  mim update --env myenv
+  mim update --env myenv --reinit           # discard the solve and rebuild from
+  scratch
+  mim update --env myenv --latest           # move to the newest release
+  mim update --env myenv --morloc-version 0.98.0   # move to a specific version
+  mim update --env myenv -x --no-cache      # rebuild with an engine build flag
+
+Persistent build flags belong in the env's env.flags.yaml `build:` section.
+Without --latest/--morloc-version, the environment keeps its current morloc
+version; changing settings (packages, dotfiles, default) is `mim modify`.

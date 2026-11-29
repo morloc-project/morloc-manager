@@ -976,6 +976,22 @@ pub fn capture_activation(
     ssl_cert_file: Option<&Path>,
     fhs: Option<&Path>,
 ) -> Result<Vec<(String, String)>> {
+    capture_activation_with(env_dir, pixi_bin, ssl_cert_file, fhs, false)
+}
+
+/// [`capture_activation`] of a prefix that must not change: pixi neither
+/// locks nor installs (DEP-10).
+pub fn capture_frozen_activation(env_dir: &Path, pixi_bin: &Path) -> Result<Vec<(String, String)>> {
+    capture_activation_with(env_dir, pixi_bin, None, None, true)
+}
+
+fn capture_activation_with(
+    env_dir: &Path,
+    pixi_bin: &Path,
+    ssl_cert_file: Option<&Path>,
+    fhs: Option<&Path>,
+    frozen: bool,
+) -> Result<Vec<(String, String)>> {
     let manifest = env_dir.join("pixi.toml");
     const SPLIT: &str = "__MORLOC_ACTIVATION_SPLIT__";
     // NUL-delimited dump of the exported environment via POSIX awk. `env -0` is a
@@ -993,7 +1009,7 @@ pub fn capture_activation(
     let script = format!(
         "{dump}\n\
          printf '%s\\0' {split}\n\
-         hook=$({pixi} shell-hook --manifest-path {manifest} --shell bash) || exit 3\n\
+         hook=$({pixi} shell-hook{frozen} --manifest-path {manifest} --shell bash) || exit 3\n\
          eval \"$hook\" >&2\n\
          [ -n \"$CONDA_PREFIX\" ] || exit 4\n\
          case \"$hook\" in\n\
@@ -1006,6 +1022,7 @@ pub fn capture_activation(
         split = sh_quote(SPLIT),
         pixi = sh_quote(&pixi_bin.display().to_string()),
         manifest = sh_quote(&manifest.display().to_string()),
+        frozen = if frozen { " --frozen --no-install" } else { "" },
     );
     // On NixOS run the whole activation inside the FHS sandbox: sourcing conda's
     // activate.d execs conda ELFs that need the loader the sandbox supplies. The

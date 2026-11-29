@@ -183,7 +183,7 @@ even where the rest of the endpoint does not:
 ```console
 $ docker run -e MORLOC_MCP_TOKEN=$TOK -p 8080:8080 dna-service:v1
 
-$ docker run -e MORLOC_EVAL_ALLOW_NO_AUTH=1 -p 8080:8080 dna-service:v1
+$ docker run -e MORLOC_EVAL_AUTH=off -p 8080:8080 dna-service:v1
 ```
 
 The first serves eval to holders of the token. The second waives the
