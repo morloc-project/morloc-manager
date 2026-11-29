@@ -139,6 +139,19 @@ fn sync_in(
     // DEP-10: an immutable environment refuses before writing anything a sync
     // that would solve, or that needs a binding rebuilt for the current prefix.
     if immutable {
+        if let Some(mark) = ctx.solving_marked(&lock)? {
+            let repair = match mark {
+                morloc_deps::envstore::SolveMark::Interrupted => "rebuild the environment with `mim update`",
+                morloc_deps::envstore::SolveMark::Unrepresentable => {
+                    "uninstall the program whose packages this filesystem cannot hold, then \
+                     rebuild the environment with `mim update --reinit`"
+                }
+            };
+            return Err(DepsError::Env(format!(
+                "building '{name}' needs the dependencies an earlier build left part-installed, \
+                 and a served or frozen image cannot finish them. Stop it, then {repair}."
+            )));
+        }
         if ctx.sync_changes_world(&key, provenance, &resolved, supersede, inputs)? {
             return Err(DepsError::Env(format!(
                 "building '{name}' needs packages this environment does not hold, and a \
@@ -153,7 +166,8 @@ fn sync_in(
             }
         }
     }
-    let activation = match ctx.sync(&lock, &key, provenance, &resolved, supersede, inputs) {
+    // DEP-10: an immutable environment that got here has an unchanged world.
+    let activation = match ctx.sync(&lock, &key, provenance, &resolved, supersede, inputs, immutable) {
         Ok(a) => a,
         // A solve failure in an env that pins an interpreter minor (to protect an
         // already-built shim's ABI) is often that pin conflicting with a

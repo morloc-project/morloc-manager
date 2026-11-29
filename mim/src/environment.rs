@@ -624,6 +624,7 @@ pub(crate) fn part_way(scope: Scope, name: &str) -> Vec<String> {
     let mut notes: Vec<String> = crate::changing::interrupted(scope, name)
         .map(|c| crate::changing::interrupted_warning(name, &c))
         .into_iter()
+        .chain(crate::changing::solve_warning(scope, name))
         .collect();
     if let Ok(data) = cfg::env_data_dir(scope, name) {
         notes.extend(crate::inputs::removal_pending(&data).map(|names| {

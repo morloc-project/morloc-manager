@@ -3,7 +3,7 @@
 //! reports, with the repair. ENV-8: every change holds the mark's lock.
 
 use std::fs;
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::path::PathBuf;
 
 use crate::config as cfg;
@@ -59,7 +59,9 @@ impl Change {
         use std::os::unix::fs::PermissionsExt;
         if !self.inherited && !self.marked {
             let mut file = &*self.lock;
-            file.write_all(command.as_bytes())
+            file.seek(std::io::SeekFrom::Start(0))
+                .and_then(|_| file.write_all(command.as_bytes()))
+                .and_then(|()| file.set_len(command.len() as u64))
                 .map_err(|e| ManagerError::EnvError(format!("cannot write {}: {e}", self.path.display())))?;
             // Readable by everyone who can use the environment.
             let _ = file.set_permissions(fs::Permissions::from_mode(0o644));
@@ -73,8 +75,12 @@ impl Change {
         self.path = mark_path(scope, name);
     }
 
-    /// A rebuild from the recorded settings finished: no mark is left.
-    pub(crate) fn rebuilt(mut self) {
+    /// A rebuild from the recorded settings finished: no mark is left. The
+    /// change goes on.
+    pub(crate) fn rebuilt(&mut self) {
+        if (self.inherited || self.marked) && self.lock.set_len(0).is_err() {
+            return;
+        }
         self.inherited = false;
         self.marked = false;
     }
@@ -109,6 +115,27 @@ pub(crate) fn interrupted(scope: Scope, name: &str) -> Option<String> {
     held.read_to_string(&mut command).ok()?;
     let live = held.metadata().map(|m| m.nlink() > 0).unwrap_or(false);
     (live && !command.is_empty()).then_some(command)
+}
+
+/// What a build in environment `name` left unfinished in its dependencies
+/// (ENV-6), and how to finish it.
+pub(crate) fn solve_warning(scope: Scope, name: &str) -> Option<String> {
+    use morloc_deps::envstore::{EnvContext, SolveMark};
+    let mark = EnvContext::new(cfg::env_data_dir(scope, name).ok()?).interrupted_solve()?;
+    Some(match mark {
+        SolveMark::Interrupted => format!(
+            "Warning: installing dependencies inside '{name}' (by a `morloc` build or \
+             `mim clean`) failed or was interrupted, so it may be part-built. Run that \
+             command again to finish it, or rebuild '{name}' from its recorded settings \
+             with `mim update --env {name}`."
+        ),
+        SolveMark::Unrepresentable => format!(
+            "Warning: packages installed inside '{name}' have files this filesystem cannot \
+             keep apart, so it is part-built. Uninstall the program that needs them \
+             (`morloc uninstall` inside it), then rebuild it from scratch with \
+             `mim update --env {name} --reinit`, or remove it with `mim rm {name}`."
+        ),
+    })
 }
 
 /// What a command using a marked environment says.
@@ -162,6 +189,7 @@ mod tests {
         let mut update = begin(Scope::Local, "e").unwrap();
         update.rebuilding("update").unwrap();
         update.rebuilt();
+        drop(update);
         assert_eq!(interrupted(Scope::Local, "e"), None, "a finished rebuild clears the mark");
         let mut failed = begin(Scope::Local, "e").unwrap();
         failed.rebuilding("modify").unwrap();
@@ -181,5 +209,39 @@ mod tests {
             assert!(warning.contains(repair), "{warning}");
         }
         assert!(!interrupted_warning("e", "update").contains("run it again"));
+    }
+
+    /// ENV-6: a change that rebuilds twice is marked only while each rebuild
+    /// runs, and by the one that did not finish.
+    #[test]
+    fn a_change_goes_on_unmarked_after_its_rebuild_finishes() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        fs::create_dir_all(cfg::env_config_dir(Scope::Local, "e")).unwrap();
+        let mut change = begin(Scope::Local, "e").unwrap();
+        change.rebuilding("modify").unwrap();
+        change.rebuilt();
+        assert_eq!(fs::read_to_string(mark_path(Scope::Local, "e")).unwrap(), "");
+        change.rebuilding("install").unwrap();
+        drop(change);
+        assert_eq!(interrupted(Scope::Local, "e").as_deref(), Some("install"));
+    }
+
+    /// ENV-6: a build's dependency install that did not finish is reported,
+    /// with its repair.
+    #[test]
+    fn an_unfinished_build_install_is_reported() {
+        let roots = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(roots.path());
+        crate::test_fixtures::add_env(Scope::Local, "e");
+        assert_eq!(solve_warning(Scope::Local, "e"), None);
+        let pixi = cfg::env_data_dir(Scope::Local, "e").unwrap().join("pixi");
+        fs::create_dir_all(&pixi).unwrap();
+        fs::write(pixi.join(".morloc-solving"), "install").unwrap();
+        let notes = crate::environment::part_way(Scope::Local, "e");
+        assert!(notes.iter().any(|n| n.contains("Run that command") && n.contains("mim update --env e")), "{notes:?}");
+        fs::write(pixi.join(".morloc-solving"), "casefold").unwrap();
+        let warning = solve_warning(Scope::Local, "e").unwrap();
+        assert!(warning.contains("--reinit") && !warning.contains("Run that command"), "{warning}");
     }
 }

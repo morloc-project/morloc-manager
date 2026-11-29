@@ -2375,7 +2375,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                     if let (Ok(Some(new)), Some(c)) = (&renamed, change.as_mut()) {
                         c.renamed(env_scope, new);
                     }
-                    if let (true, Some(c)) = (rebuilds, change) {
+                    if let (true, Some(mut c)) = (rebuilds, change) {
                         c.rebuilt();
                     }
                     match renamed? {
@@ -2735,6 +2735,8 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             crate::materialize::begin_rebuild(&mut change, scope, &env_name, &ec, "install")?;
             rematerialize_env(&lock, scope, &env_name, &[dry], keep_version.clone(), &[], verbose)?;
             drop(lock);
+            // ENV-6: the program build's own solve is marked by the build hook.
+            change.rebuilt();
 
             // 3. Build + install into the now-complete environment. Step 2 may
             //    have rebuilt the image, so re-read the config.
@@ -2778,12 +2780,12 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             //    Re-solve so the manager's world (lock, image, cache marker) carries
             //    them too; the pre-build solve above held them back.
             if has_py_locals {
-                rematerialize_env(
-                    &adopted_env_lock(&cfg::env_data_dir(scope, &env_name)?)?,
-                    scope, &env_name, &[], keep_version, &[], verbose,
-                )?;
+                let lock = adopted_env_lock(&cfg::env_data_dir(scope, &env_name)?)?;
+                let ec = cfg::read_env_config(scope, &env_name)?;
+                crate::materialize::begin_rebuild(&mut change, scope, &env_name, &ec, "install")?;
+                rematerialize_env(&lock, scope, &env_name, &[], keep_version, &[], verbose)?;
+                change.rebuilt();
             }
-            change.rebuilt();
             Ok(())
         }
 
@@ -2877,14 +2879,10 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
         Cmd::Doctor { env, system, deep, strict, slurm } => {
             let (env_name, env_scope, ec) = if let Some(ref n) = env {
                 let s = if system { Scope::System } else { cfg::find_env_scope(n)? };
-                let c = cfg::read_env_config(s, n)?;
-                // ENV-6
-                for note in environment::part_way(s, n) {
-                    eprintln!("{note}");
-                }
-                (n.clone(), s, c)
+                (n.clone(), s, cfg::read_env_config(s, n)?)
             } else {
-                resolve_env_or_default(None)?
+                // ENV-6: doctor reports a part-way change as a failed check.
+                environment::resolve_default_environment()?
             };
             let engine = if ec.backend.is_native() { None } else { Some(ec.engine()?) };
             let scope_label = match env_scope {

@@ -262,10 +262,10 @@ pub fn native_doctor(
     c.report(env_name, scope, None, Some("native"))
 }
 
-/// ENV-6: a change that failed or was interrupted left the environment marked.
+/// ENV-6: what a change left part-way.
 fn check_interrupted_change(c: &mut Counts, scope: Scope, env_name: &str) {
-    if let Some(command) = crate::changing::interrupted(scope, env_name) {
-        c.fail(crate::changing::interrupted_warning(env_name, &command).trim_start_matches("Warning: "));
+    for note in crate::environment::part_way(scope, env_name) {
+        c.fail(note.trim_start_matches("Warning: "));
     }
 }
 

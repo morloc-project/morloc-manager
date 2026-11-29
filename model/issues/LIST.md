@@ -374,15 +374,9 @@ user config it cannot parse or open as
 setting nothing, so `new` takes the machine-wide engine, or detects one,
 without mentioning the broken file. Read.
 
-### F166 The build hook rebuilds without the change mark
-ENV-6. `mim sync --installed` (envagent::sync_in), run by every `morloc
-install` in an environment, re-solves it under DEP-4 but sets no mark, so
-a kill mid-solve leaves it part-built and unreported. Not checked whether
-the solve is atomic. Read.
-
-
 ### F168 Each part-way change has its own record and reporter
-ENV-6. The rebuild mark (changing.rs), the pin-removal journal
+ENV-6. The rebuild mark (changing.rs), the build hook's install mark
+(envstore::interrupted_solve), the pin-removal journal
 (inputs::removal_pending) and the dotfiles pending record are separate,
 wired together by hand in environment::part_way; require_deposited and
 deposit_snapshot_files each patch around the pin journal. One
@@ -393,3 +387,9 @@ replace them. Design question, not yet a bug.
 Pre-v1 no-back-compat ruling. env.json is still read beside env.yaml
 (config::read_env_config, creating::has_record, environment.rs) and
 expose.yaml beside views.yaml (config::env_views_path_legacy). Read.
+
+### F170 A part-way program install is not reported
+ENV-6. `mim install` clears its mark once its rebuild finishes; the program
+build after it (`morloc install`/`make --install`: launchers, manifests)
+is marked only in its dependency solve. Not checked whether the
+compiler's install is atomic. Read.

@@ -103,7 +103,7 @@ the copy. Snapshots no installed program references are reclaimed.
 ### DEP-10 An immutable environment refuses any change to its world
 Intent: ruled 2026-11-15
 Code: deviates F86
-Tests: a_sync_says_whether_it_would_change_the_world
+Tests: a_sync_says_whether_it_would_change_the_world, a_frozen_sync_installs_nothing
 
 In an environment marked immutable (a running server, a frozen image), a
 sync that would change the world or rebuild a binding fails before writing

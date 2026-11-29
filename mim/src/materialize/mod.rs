@@ -292,6 +292,7 @@ fn discard_derived_state(
     }
     remove(&morloc_deps::abi::conda_prefix(&pixi_dir), true)?;
     remove(&pixi_dir.join(morloc_deps::abi::CONDA_META_MIRROR), true)?;
+    ctx.clear_solving_mark(lock)?;
     Ok(())
 }
 
@@ -393,12 +394,26 @@ pub(crate) fn rematerialize_with(
     build_flags: &[String],
     verbose: bool,
 ) -> Result<()> {
+    // ENV-6: a prefix a build left part-installed is rebuilt whatever the
+    // success marker says.
+    let ctx = envstore::EnvContext::new(cfg::env_data_dir(scope, name)?);
+    let part_installed = ctx.solving_marked(lock)? == Some(envstore::SolveMark::Interrupted);
+    if part_installed {
+        match &pending {
+            Some(p) => clear_materialized_marker(scope, name, &p.ec),
+            None => clear_materialized_marker(scope, name, &cfg::read_env_config(scope, name)?),
+        }
+    }
     // A failed rebuild may have rewritten part of the prefix, so the agent's
     // record of it goes either way; dropping it costs only a re-solve.
     let rebuilt = rematerialize_world(lock, scope, name, pending, extra_specs, requested_version, build_flags, verbose);
     forget_agent_solve(scope, name);
     rebuilt?;
-    localdeps::sweep_store_or_warn(&envstore::EnvContext::new(cfg::env_data_dir(scope, name)?));
+    // A mark left behind only asks for another rebuild.
+    if part_installed {
+        let _ = ctx.clear_solving_mark(lock);
+    }
+    localdeps::sweep_store_or_warn(&ctx);
     Ok(())
 }
 
