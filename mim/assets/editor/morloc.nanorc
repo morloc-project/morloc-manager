@@ -32,7 +32,7 @@ color brightred "(^|[^]A-Za-z0-9_`")}>.])@(write|append|concat|flush)\>"
 color brightred "(^|[^]A-Za-z0-9_`")}>.])@(stdin|stdout|stderr|throw|try)\>"
 
 # pragma
-color cyan "%inline\>"
+color brightblack "%inline\>"
 
 # strings
 color yellow ""([^"\\]|\\.)*""
@@ -46,9 +46,9 @@ color brightyellow "\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})"
 color brightred "#\{[^}]*\}"
 
 # comments and docstrings
-color lightblack "--.*"
-color blue "--'.*"
-color lightblack start="\{-" end="-\}"
+color brightblack "--.*"
+color brightblack start="\{-" end="-\}"
+color brightblue "--'.*"
 color brightyellow "(TODO|FIXME|NOTE):|XXX"
 
 # docstring directives the compiler accepts; anything else stays plain
@@ -60,4 +60,4 @@ color brightcyan "--'[[:space:]]*@(check|list\.check)\.path([[:space:]]|$)"
 color brightcyan "--'[[:space:]]*@rsize([[:space:]]|$)"
 
 # repaint the docstring marker that the directive rules above colored
-color blue "--'"
+color brightblue "--'"
