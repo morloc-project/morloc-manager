@@ -3960,7 +3960,10 @@ mod tests {
 
         let home = tmp.path().join("h");
         dispatch_args(&["mim", "modify", "--env", "d", "--env-name", "g", "--mount-home", &home.to_string_lossy()]).unwrap();
-        assert_eq!(cfg::read_env_config(Scope::Local, "g").unwrap().mount_home.unwrap(), home.to_string_lossy());
+        assert_eq!(
+            cfg::read_env_config(Scope::Local, "g").unwrap().mount_home.unwrap(),
+            home.canonicalize().unwrap().to_string_lossy()
+        );
         dispatch_args(&["mim", "modify", "--env", "g", "--env-name", "d", "--no-mount-home"]).unwrap();
 
         // A setting recorded inside the config directory would not survive it.
