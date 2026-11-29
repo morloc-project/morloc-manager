@@ -138,7 +138,14 @@ pub fn doctor(
     observe: &mut dyn FnMut(Event),
 ) -> DoctorReport {
     let mut c = Counts::new(observe);
-    let data_dir = cfg::env_data_dir(scope, env_name);
+    let data_dir = match cfg::env_data_dir(scope, env_name) {
+        Ok(d) => d,
+        Err(e) => {
+            c.section("Prerequisites");
+            c.fail(&e.to_string());
+            return c.report(env_name, scope, Some(engine.name()), None);
+        }
+    };
 
     c.section("Prerequisites");
     c.set_category("prerequisites");
@@ -187,7 +194,14 @@ pub fn native_doctor(
     observe: &mut dyn FnMut(Event),
 ) -> DoctorReport {
     let mut c = Counts::new(observe);
-    let data_dir = cfg::env_data_dir(scope, env_name);
+    let data_dir = match cfg::env_data_dir(scope, env_name) {
+        Ok(d) => d,
+        Err(e) => {
+            c.section("Prerequisites");
+            c.fail(&e.to_string());
+            return c.report(env_name, scope, None, Some("native"));
+        }
+    };
     let pixi_dir = data_dir.join("pixi");
     // Read the native runtime record once; the toolchain/version/linkage checks
     // all key off its captured activation env-map.
@@ -752,7 +766,7 @@ pub(crate) fn warn_unloadable_extras(scope: Scope, env_name: &str, ec: &Environm
     if ec.conda_packages.is_empty() {
         return;
     }
-    let data_dir = cfg::env_data_dir(scope, env_name);
+    let Ok(data_dir) = cfg::env_data_dir(scope, env_name) else { return };
     let findings = if ec.backend.is_native() {
         let Ok(rt) = cfg::read_native_runtime(scope, env_name) else {
             return;
@@ -1794,6 +1808,7 @@ mod native_health_tests {
         let ec = EnvironmentConfig::new_backend(
             "n".to_string(), Backend::Native, String::new(), None, None, Vec::new(), Vec::new(),
         );
+        crate::test_fixtures::give_id(Scope::Local, "n");
         let mut shown = Vec::new();
         let report = native_doctor("n", Scope::Local, &ec, false, &mut |e| match e {
             Event::Section(t) => shown.push(format!("# {t}")),

@@ -121,13 +121,13 @@ pub(crate) fn require_materialized(v_data_dir: &str, runtime_may_be_empty: bool)
 /// marker path, per backend: `<data-dir>/pixi/materialized.toml` for native,
 /// `<data-dir>/container-build/materialized.toml` for a container. The writers
 /// and the `--force` cleaner both derive it here so they cannot drift.
-pub(crate) fn materialized_marker(scope: Scope, name: &str, is_native: bool) -> std::path::PathBuf {
-    let data_dir = cfg::env_data_dir(scope, name);
-    if is_native {
+pub(crate) fn materialized_marker(scope: Scope, name: &str, is_native: bool) -> Result<std::path::PathBuf> {
+    let data_dir = cfg::env_data_dir(scope, name)?;
+    Ok(if is_native {
         data_dir.join("pixi").join("materialized.toml")
     } else {
         data_dir.join(CONTAINER_BUILD_SUBDIR).join("materialized.toml")
-    }
+    })
 }
 
 /// The engine flags for one invocation: the environment's persisted
@@ -184,11 +184,30 @@ pub(crate) fn rollback_error(err: ManagerError, env: &str, failed: &[String]) ->
     ))
 }
 
+/// ENV-6: mark `change` as rebuilding by `mim <command>`. After a rebuild
+/// that did not finish, the success marker may describe a build that is no
+/// longer there, so the rebuild runs whatever it says.
+pub(crate) fn begin_rebuild(
+    change: &mut crate::changing::Change,
+    scope: Scope,
+    name: &str,
+    ec: &EnvironmentConfig,
+    command: &str,
+) -> Result<()> {
+    change.rebuilding(command)?;
+    if change.inherited() {
+        clear_materialized_marker(scope, name, ec);
+    }
+    Ok(())
+}
+
 /// Delete the `materialized.toml` success marker so the next materialize is
 /// forced to re-solve + rebuild instead of taking the unchanged-manifest skip.
 /// Best-effort.
 pub(crate) fn clear_materialized_marker(scope: Scope, name: &str, ec: &EnvironmentConfig) {
-    let _ = std::fs::remove_file(materialized_marker(scope, name, ec.backend.is_native()));
+    if let Ok(marker) = materialized_marker(scope, name, ec.backend.is_native()) {
+        let _ = std::fs::remove_file(marker);
+    }
 }
 
 /// Discard everything an environment derived from its inputs, so the rebuild
@@ -207,7 +226,7 @@ pub(crate) fn reset_for_reinit(lock: &envstore::EnvLock, scope: Scope, name: &st
         "environment '{name}' is being served; stop it first with \
          'mim stop --env {name}', then rebuild it."
     ))?;
-    let data_dir = cfg::env_data_dir(scope, name);
+    let data_dir = cfg::env_data_dir(scope, name)?;
     discard_derived_state(lock, &data_dir, ec.backend.container_engine())?;
     clear_materialized_marker(scope, name, ec);
     eprintln!(
@@ -314,11 +333,14 @@ pub(crate) fn update_environment(
     // The gate's resolved version is the one rebuilt, so the two cannot
     // disagree on a "latest" target.
     let requested = gate_module_compat(scope, name, &requested, req.ignore_module_compat)?.or(requested);
+    let data_dir = cfg::env_data_dir(scope, name)?;
     // DEP-4
-    let lock = crate::envlock::adopted_env_lock(&cfg::env_data_dir(scope, name))?;
+    let lock = crate::envlock::adopted_env_lock(&data_dir)?;
     // ENV-6: what refuses a rebuild refuses before the mark.
     refuse_rebuild_while_serving(scope, name)?;
-    let change = crate::changing::begin(scope, name, if req.reinit { "update --reinit" } else { "update" })?;
+    crate::cert::recorded_bundle(ec, &data_dir)?;
+    let mut change = crate::changing::begin(scope, name)?;
+    begin_rebuild(&mut change, scope, name, ec, if req.reinit { "update --reinit" } else { "update" })?;
     // --reinit rebuilds everything derived from the inputs; a one-shot build
     // flag asks for a build whatever the marker says of the last one.
     if req.reinit {
@@ -327,7 +349,7 @@ pub(crate) fn update_environment(
         clear_materialized_marker(scope, name, ec);
     }
     rematerialize_env(&lock, scope, name, &[], requested, &req.engine_args, verbose)?;
-    change.finish();
+    change.rebuilt();
     Ok(())
 }
 
@@ -376,7 +398,7 @@ pub(crate) fn rematerialize_with(
     let rebuilt = rematerialize_world(lock, scope, name, pending, extra_specs, requested_version, build_flags, verbose);
     forget_agent_solve(scope, name);
     rebuilt?;
-    localdeps::sweep_store_or_warn(&envstore::EnvContext::new(cfg::env_data_dir(scope, name)));
+    localdeps::sweep_store_or_warn(&envstore::EnvContext::new(cfg::env_data_dir(scope, name)?));
     Ok(())
 }
 
@@ -395,6 +417,7 @@ fn rematerialize_world(
         Some(p) => (p.ec, p.lang_pins),
         None => (cfg::read_env_config(scope, name)?, cfg::read_env_inputs(scope, name)?.lang_pins),
     };
+    crate::cert::align(&ec, &cfg::env_data_dir(scope, name)?)?;
     let mut specs = gather_env_specs(lock, scope, name)?;
     specs.extend_from_slice(extra_specs);
 
@@ -493,8 +516,8 @@ pub(crate) fn refuse_rebuild_while_serving(scope: Scope, name: &str) -> Result<(
 /// back scratch builds' local deps), so a matching store digest would let the
 /// agent's next sync fast-path onto a prefix missing what that program needs.
 pub(crate) fn forget_agent_solve(scope: Scope, name: &str) {
-    let ctx = envstore::EnvContext::new(cfg::env_data_dir(scope, name));
-    if let Err(e) = ctx.clear_solve_cache() {
+    let cleared = cfg::env_data_dir(scope, name).and_then(|d| Ok(envstore::EnvContext::new(d).clear_solve_cache()?));
+    if let Err(e) = cleared {
         eprintln!("Warning: could not reset the in-env solve cache for '{name}': {e}");
     }
 }
@@ -534,7 +557,7 @@ pub(crate) fn gate_module_compat(
     requested: &Option<String>,
     ignore: bool,
 ) -> Result<Option<String>> {
-    let fdb = cfg::env_data_dir(scope, name).join("fdb");
+    let fdb = cfg::env_data_dir(scope, name)?.join("fdb");
     let constrained: Vec<(String, String)> = freeze::scan_modules(&fdb.to_string_lossy())?
         .into_iter()
         .filter_map(|m| m.morloc_version.map(|c| (m.name, c)))

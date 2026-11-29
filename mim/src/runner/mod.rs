@@ -99,7 +99,7 @@ pub fn run_in_env(
 ) -> Result<()> {
     let (name, scope, ec) = match target {
         Some(t) => t,
-        None => environment::resolve_default_environment()?,
+        None => environment::resolve_env_or_default(None)?,
     };
     environment::require_built(&name, &ec)?;
     let env = ResolvedEnv { name, scope, ec };

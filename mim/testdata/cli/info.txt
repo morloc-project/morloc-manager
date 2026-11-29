@@ -8,18 +8,18 @@ Backend:   native
 Status:    not materialized (run `update`)
 
 Folders (host):
-  Data dir:     $HOME/data/morloc/environments/n
-  Runtime:      $HOME/data/morloc/environments/n  (shared with state)
-  Pixi:         $HOME/data/morloc/environments/n/pixi
-  Requirements: $HOME/data/morloc/environments/n/requirements
-  Cache:        $HOME/data/morloc/environments/n/cache
+  Data dir:     $HOME/data/morloc/environments/000000000000006e
+  Runtime:      $HOME/data/morloc/environments/000000000000006e  (shared with state)
+  Pixi:         $HOME/data/morloc/environments/000000000000006e/pixi
+  Requirements: $HOME/data/morloc/environments/000000000000006e/requirements
+  Cache:        $HOME/data/morloc/environments/000000000000006e/cache
   Config:       $HOME/config/morloc/environments/n/env.yaml
 
 Environment (exported into run/serve):
-  MORLOC_HOME=$HOME/data/morloc/environments/n
-  MORLOC_STATE=$HOME/data/morloc/environments/n
+  MORLOC_HOME=$HOME/data/morloc/environments/000000000000006e
+  MORLOC_STATE=$HOME/data/morloc/environments/000000000000006e
   _MORLOC_ENV=n
-  _MORLOC_ENV_STORE=$HOME/data/morloc/environments/n
+  _MORLOC_ENV_STORE=$HOME/data/morloc/environments/000000000000006e
   _MORLOC_BUILD_HOOK=$MIM
   _MORLOC_BIN=morloc
   _MORLOC_ENV_CONTRACT=1
@@ -39,21 +39,21 @@ exit: 0
   "backend": "native",
   "materialized": false,
   "folders": {
-    "data_dir": "$HOME/data/morloc/environments/n",
-    "runtime": "$HOME/data/morloc/environments/n",
-    "pixi": "$HOME/data/morloc/environments/n/pixi",
-    "requirements": "$HOME/data/morloc/environments/n/requirements",
-    "cache": "$HOME/data/morloc/environments/n/cache",
+    "data_dir": "$HOME/data/morloc/environments/000000000000006e",
+    "runtime": "$HOME/data/morloc/environments/000000000000006e",
+    "pixi": "$HOME/data/morloc/environments/000000000000006e/pixi",
+    "requirements": "$HOME/data/morloc/environments/000000000000006e/requirements",
+    "cache": "$HOME/data/morloc/environments/000000000000006e/cache",
     "config": "$HOME/config/morloc/environments/n/env.yaml"
   },
   "environment": {
-    "MORLOC_HOME": "$HOME/data/morloc/environments/n",
-    "MORLOC_STATE": "$HOME/data/morloc/environments/n",
+    "MORLOC_HOME": "$HOME/data/morloc/environments/000000000000006e",
+    "MORLOC_STATE": "$HOME/data/morloc/environments/000000000000006e",
     "_MORLOC_BIN": "morloc",
     "_MORLOC_BUILD_HOOK": "$MIM",
     "_MORLOC_ENV": "n",
     "_MORLOC_ENV_CONTRACT": "1",
-    "_MORLOC_ENV_STORE": "$HOME/data/morloc/environments/n",
+    "_MORLOC_ENV_STORE": "$HOME/data/morloc/environments/000000000000006e",
     "_MORLOC_STRICT_CONDA": "on"
   },
   "dependencies": {
@@ -77,12 +77,12 @@ Morloc:    0.98.1
 Status:    not materialized (run `update`)
 
 Folders (host):
-  Data dir:     $HOME/data/morloc/environments/c
-  Runtime:      $HOME/data/morloc/environments/c/runtime
-  Pixi:         $HOME/data/morloc/environments/c/pixi
-  Requirements: $HOME/data/morloc/environments/c/requirements
-  Cache:        $HOME/data/morloc/environments/c/cache
-  Home:         $HOME/data/morloc/environments/c/home  (shell $HOME; drop dotfiles here)
+  Data dir:     $HOME/data/morloc/environments/0000000000000063
+  Runtime:      $HOME/data/morloc/environments/0000000000000063/runtime
+  Pixi:         $HOME/data/morloc/environments/0000000000000063/pixi
+  Requirements: $HOME/data/morloc/environments/0000000000000063/requirements
+  Cache:        $HOME/data/morloc/environments/0000000000000063/cache
+  Home:         $HOME/data/morloc/environments/0000000000000063/home  (shell $HOME; drop dotfiles here)
   Config:       $HOME/config/morloc/environments/c/env.yaml
 
 Environment (exported into run/serve):
@@ -125,12 +125,12 @@ exit: 0
   "morloc_version": "0.98.1",
   "materialized": false,
   "folders": {
-    "data_dir": "$HOME/data/morloc/environments/c",
-    "runtime": "$HOME/data/morloc/environments/c/runtime",
-    "pixi": "$HOME/data/morloc/environments/c/pixi",
-    "requirements": "$HOME/data/morloc/environments/c/requirements",
-    "cache": "$HOME/data/morloc/environments/c/cache",
-    "home": "$HOME/data/morloc/environments/c/home",
+    "data_dir": "$HOME/data/morloc/environments/0000000000000063",
+    "runtime": "$HOME/data/morloc/environments/0000000000000063/runtime",
+    "pixi": "$HOME/data/morloc/environments/0000000000000063/pixi",
+    "requirements": "$HOME/data/morloc/environments/0000000000000063/requirements",
+    "cache": "$HOME/data/morloc/environments/0000000000000063/cache",
+    "home": "$HOME/data/morloc/environments/0000000000000063/home",
     "config": "$HOME/config/morloc/environments/c/env.yaml"
   },
   "environment": {
@@ -176,11 +176,11 @@ Morloc:    0.98.1
 Status:    materialized
 
 Folders (host):
-  Data dir:     $HOME/data/morloc/environments/a
-  Runtime:      $HOME/data/morloc/environments/a/runtime
-  Pixi:         $HOME/data/morloc/environments/a/pixi
-  Requirements: $HOME/data/morloc/environments/a/requirements
-  Cache:        $HOME/data/morloc/environments/a/cache
+  Data dir:     $HOME/data/morloc/environments/0000000000000061
+  Runtime:      $HOME/data/morloc/environments/0000000000000061/runtime
+  Pixi:         $HOME/data/morloc/environments/0000000000000061/pixi
+  Requirements: $HOME/data/morloc/environments/0000000000000061/requirements
+  Cache:        $HOME/data/morloc/environments/0000000000000061/cache
   Config:       $HOME/config/morloc/environments/a/env.yaml
 
 Environment (exported into run/serve):
@@ -213,11 +213,11 @@ exit: 0
   "morloc_version": "0.98.1",
   "materialized": true,
   "folders": {
-    "data_dir": "$HOME/data/morloc/environments/a",
-    "runtime": "$HOME/data/morloc/environments/a/runtime",
-    "pixi": "$HOME/data/morloc/environments/a/pixi",
-    "requirements": "$HOME/data/morloc/environments/a/requirements",
-    "cache": "$HOME/data/morloc/environments/a/cache",
+    "data_dir": "$HOME/data/morloc/environments/0000000000000061",
+    "runtime": "$HOME/data/morloc/environments/0000000000000061/runtime",
+    "pixi": "$HOME/data/morloc/environments/0000000000000061/pixi",
+    "requirements": "$HOME/data/morloc/environments/0000000000000061/requirements",
+    "cache": "$HOME/data/morloc/environments/0000000000000061/cache",
     "config": "$HOME/config/morloc/environments/a/env.yaml"
   },
   "environment": {
@@ -259,11 +259,11 @@ Status:    materialized
 CA bundle: /nonexistent/ca.pem  (1 certificate(s), source not owned by mim)
 
 Folders (host):
-  Data dir:     $HOME/data/morloc/environments/d
-  Runtime:      $HOME/data/morloc/environments/d/runtime
-  Pixi:         $HOME/data/morloc/environments/d/pixi
-  Requirements: $HOME/data/morloc/environments/d/requirements
-  Cache:        $HOME/data/morloc/environments/d/cache
+  Data dir:     $HOME/data/morloc/environments/0000000000000064
+  Runtime:      $HOME/data/morloc/environments/0000000000000064/runtime
+  Pixi:         $HOME/data/morloc/environments/0000000000000064/pixi
+  Requirements: $HOME/data/morloc/environments/0000000000000064/requirements
+  Cache:        $HOME/data/morloc/environments/0000000000000064/cache
   Home:         /nonexistent/home  (host-mounted $HOME; kept by `mim rm`)
   Config:       $HOME/config/morloc/environments/d/env.yaml
 
@@ -315,11 +315,11 @@ exit: 0
   },
   "materialized": true,
   "folders": {
-    "data_dir": "$HOME/data/morloc/environments/d",
-    "runtime": "$HOME/data/morloc/environments/d/runtime",
-    "pixi": "$HOME/data/morloc/environments/d/pixi",
-    "requirements": "$HOME/data/morloc/environments/d/requirements",
-    "cache": "$HOME/data/morloc/environments/d/cache",
+    "data_dir": "$HOME/data/morloc/environments/0000000000000064",
+    "runtime": "$HOME/data/morloc/environments/0000000000000064/runtime",
+    "pixi": "$HOME/data/morloc/environments/0000000000000064/pixi",
+    "requirements": "$HOME/data/morloc/environments/0000000000000064/requirements",
+    "cache": "$HOME/data/morloc/environments/0000000000000064/cache",
     "home": "/nonexistent/home",
     "mount_home": "/nonexistent/home",
     "config": "$HOME/config/morloc/environments/d/env.yaml"

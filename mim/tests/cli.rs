@@ -95,7 +95,8 @@ fn unbuilt_native_env(home: &std::path::Path) {
     let dir = home.join("config/morloc/environments/n");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("env.yaml"), "name: n\nengine: native\nbase_image: none\n").unwrap();
-    std::fs::create_dir_all(home.join("data/morloc/environments/n")).unwrap();
+    std::fs::write(dir.join("id"), "000000000000006e").unwrap();
+    std::fs::create_dir_all(home.join("data/morloc/environments/000000000000006e")).unwrap();
 }
 
 /// A failed check is reported once: the report is the output and the
@@ -133,9 +134,11 @@ fn info_fixtures(home: &std::path::Path) {
         ),
     ] {
         let dir = home.join("config/morloc/environments").join(name);
+        let id = format!("{:016x}", name.as_bytes()[0]);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("env.yaml"), yaml).unwrap();
-        std::fs::create_dir_all(home.join("data/morloc/environments").join(name)).unwrap();
+        std::fs::write(dir.join("id"), &id).unwrap();
+        std::fs::create_dir_all(home.join("data/morloc/environments").join(id)).unwrap();
     }
     std::fs::write(
         home.join("config/morloc/environments/d/env.flags.yaml"),

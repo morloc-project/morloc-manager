@@ -147,7 +147,7 @@ pub(crate) fn materialize_native_env(
         )));
     }
 
-    let env_dir = cfg::env_data_dir(scope, name);
+    let env_dir = cfg::env_data_dir(scope, name)?;
     // The conda prefix lives under this root and its activation feeds
     // CFLAGS/CXXFLAGS, which every C build tool word-splits.
     cfg::reject_whitespace_root(&env_dir)?;
@@ -165,7 +165,7 @@ pub(crate) fn materialize_native_env(
         cache_key(&pixi::requirement_digest(&req.requirements), &req.morloc_bin, &[]),
         cert::cache_fragment_for_env(scope, name),
     );
-    let marker = materialized_marker(scope, name, true);
+    let marker = materialized_marker(scope, name, true)?;
     let unchanged = std::fs::read_to_string(&marker)
         .map(|prev| prev == key)
         .unwrap_or(false);

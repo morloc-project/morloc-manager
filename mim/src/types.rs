@@ -275,8 +275,9 @@ impl<'de> Deserialize<'de> for Version {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
-    /// Name of the environment used when a command is given no explicit `--env`.
-    pub default_env: Option<String>,
+    /// Id of the environment used when a command is given no explicit `--env`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_id: Option<String>,
     /// Default execution backend (serialized under the historical `engine`
     /// key), when this scope's config sets one.
     #[serde(rename = "engine", default, skip_serializing_if = "Option::is_none")]
@@ -285,7 +286,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { default_env: None, backend: None }
+        Self { default_id: None, backend: None }
     }
 }
 
@@ -295,7 +296,7 @@ impl Default for Config {
 
 /// Current on-disk schema version for `env.yaml`. Bump when the field set
 /// changes incompatibly and add a matching arm to `migrate_env_config`.
-pub const CURRENT_ENV_SCHEMA: u32 = 6;
+pub const CURRENT_ENV_SCHEMA: u32 = 7;
 
 /// Records written before schema versioning existed carry no `schema_version`
 /// field; they are the v1 baseline.
@@ -344,7 +345,8 @@ pub struct EnvironmentConfig {
     /// than `CURRENT_ENV_SCHEMA` and migrates anything older forward.
     #[serde(default = "default_env_schema")]
     pub schema_version: u32,
-    /// Human-readable name (also the directory name).
+    /// The name of the config directory the record was read from.
+    #[serde(default, skip_serializing)]
     pub name: String,
     /// Base container image reference (OCI URI; same field for all engines).
     pub base_image: String,
@@ -1144,14 +1146,14 @@ mod tests {
 
     #[test]
     fn default_config_has_no_default_env() {
-        assert_eq!(Config::default().default_env, None);
+        assert_eq!(Config::default().default_id, None);
     }
 
     /// A config that does not name an engine leaves it to the next scope.
     #[test]
     fn a_config_without_an_engine_names_none() {
         assert_eq!(Config::default().backend, None);
-        let cfg: Config = serde_json::from_str(r#"{"default_env":"ml"}"#).unwrap();
+        let cfg: Config = serde_json::from_str(r#"{"default_id":"0123456789abcdef"}"#).unwrap();
         assert_eq!(cfg.backend, None);
         assert!(!serde_json::to_string(&cfg).unwrap().contains("engine"));
     }
@@ -1159,11 +1161,11 @@ mod tests {
     /// The backend is stored under the `engine` key.
     #[test]
     fn backend_reads_and_writes_the_engine_key() {
-        let legacy = r#"{"default_env":"ml","engine":"podman"}"#;
+        let legacy = r#"{"default_id":"0123456789abcdef","engine":"podman"}"#;
         let cfg: Config = serde_json::from_str(legacy).unwrap();
         assert_eq!(cfg.backend, Some(Backend::Container(ContainerEngine::Podman)));
         for backend in [Backend::Container(ContainerEngine::Apptainer), Backend::Native] {
-            let cfg = Config { default_env: None, backend: Some(backend) };
+            let cfg = Config { default_id: None, backend: Some(backend) };
             let json = serde_json::to_string(&cfg).unwrap();
             assert!(json.contains(&format!(r#""engine":"{}""#, backend.label())), "got: {json}");
             assert!(!json.contains("backend"), "backend must not leak on disk: {json}");

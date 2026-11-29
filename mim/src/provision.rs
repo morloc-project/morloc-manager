@@ -1243,7 +1243,8 @@ mod tests {
     fn a_download_for_an_environment_trusts_its_bundle() {
         let tmp = tempfile::tempdir().unwrap();
         config::test_roots::set(tmp.path());
-        let host = crate::cert::host_bundle_path(Scope::Local, "e");
+        crate::test_fixtures::give_id(Scope::Local, "e");
+        let host = crate::cert::host_bundle_path(Scope::Local, "e").unwrap();
         std::fs::create_dir_all(host.parent().unwrap()).unwrap();
         std::fs::write(&host, "x").unwrap();
         assert_eq!(Trust::for_env(Scope::Local, "e"), Trust::Bundle(host));

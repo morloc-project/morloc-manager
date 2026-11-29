@@ -127,10 +127,10 @@ pub(crate) fn build_requirement_derived_image(
         local_runtime, base_image,
     )?;
 
-    let env_dir = cfg::env_data_dir(scope, name);
+    let env_dir = cfg::env_data_dir(scope, name)?;
     let context = env_dir.join(CONTAINER_BUILD_SUBDIR);
     let manifest = pixi::render_manifest(&req.requirements);
-    let image_tag = environment::env_image_tag(scope, name);
+    let image_tag = environment::env_image_tag(scope, &cfg::env_id(scope, name)?);
 
     // Prime the requirements store unconditionally (like the native path), BEFORE
     // the cache-hit early return: the store reflects the env's config/inputs, so a
@@ -158,7 +158,7 @@ pub(crate) fn build_requirement_derived_image(
         build_flags_key_fragment(&persisted_build_flags),
         provision::agent_identity(arch.release_triple())?,
     );
-    let marker = materialized_marker(scope, name, false);
+    let marker = materialized_marker(scope, name, false)?;
     let unchanged = std::fs::read_to_string(&marker)
         .map(|prev| prev == key)
         .unwrap_or(false);
@@ -519,9 +519,9 @@ pub(crate) fn build_dev_container_image(
     let (specs, lang_spec, requirements) =
         build_env_requirements(stdlib_version, &platform, program_specs, lang_pins, conda_packages, &support)?;
     let manifest = pixi::render_manifest(&requirements);
-    let image_tag = environment::env_image_tag(scope, name);
+    let image_tag = environment::env_image_tag(scope, &cfg::env_id(scope, name)?);
 
-    let env_dir = cfg::env_data_dir(scope, name);
+    let env_dir = cfg::env_data_dir(scope, name)?;
     let context = env_dir.join(CONTAINER_BUILD_SUBDIR);
     // Host-mounted dirs: the pixi env (/env), MORLOC_HOME, and the compiler install
     // target (dev-bin, mounted at CONTAINER_RUNTIME_BIN at run time so the compiler
@@ -567,7 +567,7 @@ pub(crate) fn build_dev_container_image(
         build_flags_key_fragment(&persisted_build_flags),
     );
     let img_key = dev_image_key(&pixi::requirement_digest(&requirements), &image_inputs);
-    let marker = materialized_marker(scope, name, false);
+    let marker = materialized_marker(scope, name, false)?;
     let up_to_date = std::fs::read_to_string(&marker).ok().as_deref() == Some(img_key.as_str());
 
     // Prime the requirements store unconditionally (like the native path), even

@@ -189,7 +189,7 @@ pub(crate) fn resolve_serve_spec(
             // Name what could be exposed. A program is named after its module
             // declaration rather than its source file, so the reader of this
             // message does not necessarily know what to type.
-            let installed = crate::environment::installed_program_names(&cfg::env_data_dir(scope, name));
+            let installed = crate::environment::installed_program_names(&cfg::env_data_dir(scope, name)?);
             let candidates = if installed.is_empty() {
                 "  Nothing is installed yet either: mim install <src>.loc".to_string()
             } else {
@@ -346,7 +346,7 @@ fn ensure_program_installed(
     program: &str,
 ) -> Result<()> {
     let launcher =
-        cfg::env_program_launcher(ec, cfg::env_data_dir(env_scope, env_name), program);
+        cfg::env_program_launcher(ec, cfg::env_data_dir(env_scope, env_name)?, program);
     if !launcher.exists() {
         return Err(ManagerError::EnvError(format!(
             "Program '{program}' is not installed in environment '{env_name}' \

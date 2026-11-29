@@ -82,6 +82,42 @@ pub fn materialize_bundles(report: &CertReport, env_data_dir: &Path) -> Result<(
     Ok(())
 }
 
+/// ENV-6: make the materialized certificate files those of `ec`: none when it
+/// configures no bundle, else its recorded certificates, from the copy already
+/// materialized or from the source while it still holds them.
+pub fn align(ec: &EnvironmentConfig, env_data_dir: &Path) -> Result<()> {
+    match recorded_bundle(ec, env_data_dir)? {
+        None => forget_bundle_in(env_data_dir),
+        Some(report) => materialize_bundles(&report, env_data_dir),
+    }
+}
+
+/// The recorded certificates of `ec`, read as `align` reads them, or `None`
+/// when it configures no bundle. Fails when neither copy holds them.
+pub fn recorded_bundle(ec: &EnvironmentConfig, env_data_dir: &Path) -> Result<Option<CertReport>> {
+    let Some(source) = ec.cert_bundle.as_deref() else { return Ok(None) };
+    let mut recorded = ec.cert_fingerprints.clone();
+    recorded.sort();
+    let holds_recorded = |report: &CertReport| {
+        let mut found = fingerprints(report);
+        found.sort();
+        found == recorded
+    };
+    let materialized = env_data_dir.join(CERTS_SUBDIR).join(CORP_FILE);
+    let found = [materialized.as_path(), Path::new(source)]
+        .into_iter()
+        .filter_map(|p| load_report(p).ok())
+        .find(|r| holds_recorded(r));
+    found.map(Some).ok_or_else(|| {
+        ManagerError::EnvError(format!(
+            "the CA bundle {source} no longer holds the certificates '{name}' was set up \
+             with. Set it again with `mim modify --env {name} --cert-bundle {source}`, or \
+             drop it with `mim modify --env {name} --no-cert-bundle`.",
+            name = ec.name
+        ))
+    })
+}
+
 /// Drift verdict for `doctor`: does the configured source bundle still match
 /// what the environment was built with?
 pub enum DriftStatus {
@@ -202,24 +238,23 @@ fn describe_name(cn: &Option<String>, o: &Option<String>, full: &str) -> String 
 }
 
 /// The environment's data directory (where the `certs/` subtree lives).
-pub fn env_certs_dir(scope: Scope, name: &str) -> PathBuf {
-    cfg::env_data_dir(scope, name).join(CERTS_SUBDIR)
+pub fn env_certs_dir(scope: Scope, name: &str) -> Result<PathBuf> {
+    Ok(cfg::env_data_dir(scope, name)?.join(CERTS_SUBDIR))
 }
 
 /// The host bundle (corp + public roots) for `SSL_CERT_FILE`, by convention.
-pub fn host_bundle_path(scope: Scope, name: &str) -> PathBuf {
-    env_certs_dir(scope, name).join(HOST_BUNDLE_FILE)
+pub fn host_bundle_path(scope: Scope, name: &str) -> Result<PathBuf> {
+    Ok(env_certs_dir(scope, name)?.join(HOST_BUNDLE_FILE))
 }
 
 /// The corp-only PEM staged into container image builds, by convention.
-pub fn corp_path(scope: Scope, name: &str) -> PathBuf {
-    env_certs_dir(scope, name).join(CORP_FILE)
+pub fn corp_path(scope: Scope, name: &str) -> Result<PathBuf> {
+    Ok(env_certs_dir(scope, name)?.join(CORP_FILE))
 }
 
 /// The host bundle path if it has been materialized, else `None`.
 pub fn host_bundle_if_present(scope: Scope, name: &str) -> Option<PathBuf> {
-    let p = host_bundle_path(scope, name);
-    p.is_file().then_some(p)
+    host_bundle_path(scope, name).ok().filter(|p| p.is_file())
 }
 
 /// PROV-9: the trust for a download made before an environment exists, from
@@ -261,7 +296,7 @@ pub fn pending_trust(src: Option<&str>) -> Result<PendingTrust> {
 /// materialized corp bundle. Empty when no cert bundle is configured, so it does
 /// not perturb the key for environments without one.
 pub fn cache_fragment_for_env(scope: Scope, name: &str) -> String {
-    match fs::read(corp_path(scope, name)) {
+    match corp_path(scope, name).ok().and_then(|p| fs::read(p).ok()).ok_or(()) {
         Ok(bytes) => format!("cert:{:x}", Sha256::digest(&bytes)),
         Err(_) => String::new(),
     }
@@ -277,19 +312,19 @@ pub struct CertSnapshot {
 }
 
 /// Capture the current materialized cert files before overwriting them.
-pub fn snapshot_certs(scope: Scope, name: &str) -> CertSnapshot {
-    CertSnapshot {
-        host: fs::read(host_bundle_path(scope, name)).ok(),
-        corp: fs::read(corp_path(scope, name)).ok(),
-    }
+pub fn snapshot_certs(scope: Scope, name: &str) -> Result<CertSnapshot> {
+    Ok(CertSnapshot {
+        host: fs::read(host_bundle_path(scope, name)?).ok(),
+        corp: fs::read(corp_path(scope, name)?).ok(),
+    })
 }
 
 /// Restore the cert files to a prior snapshot: rewrite the recorded bytes, or
 /// remove a file that was absent when the snapshot was taken. Best-effort — used
 /// on a rollback path where the caller is already returning an error.
 pub fn restore_certs(scope: Scope, name: &str, snap: &CertSnapshot) -> Result<()> {
-    restore_one(&host_bundle_path(scope, name), &snap.host)?;
-    restore_one(&corp_path(scope, name), &snap.corp)?;
+    restore_one(&host_bundle_path(scope, name)?, &snap.host)?;
+    restore_one(&corp_path(scope, name)?, &snap.corp)?;
     Ok(())
 }
 
@@ -325,7 +360,7 @@ fn restore_one(path: &Path, bytes: &Option<Vec<u8>>) -> Result<()> {
 /// Removing `corp.pem` also empties [`cache_fragment_for_env`], which is what
 /// forces the rebuild that actually drops the certs from the image / activation.
 pub fn forget_bundle(scope: Scope, name: &str) -> Result<()> {
-    forget_bundle_in(&cfg::env_data_dir(scope, name))
+    forget_bundle_in(&cfg::env_data_dir(scope, name)?)
 }
 
 /// [`forget_bundle`] against an explicit env data dir, mirroring
@@ -352,7 +387,7 @@ pub fn forget_bundle_in(env_data_dir: &Path) -> Result<()> {
 /// build paths that render the Dockerfile before staging.
 pub fn context_cert_rel(scope: Scope, name: &str) -> Option<String> {
     corp_path(scope, name)
-        .is_file()
+        .is_ok_and(|p| p.is_file())
         .then(|| CONTEXT_CORP_REL.to_string())
 }
 
@@ -360,7 +395,7 @@ pub fn context_cert_rel(scope: Scope, name: &str) -> Option<String> {
 /// its Dockerfile-relative path (for `DockerfileInput::cert_file`). `None` when
 /// no cert bundle is configured for this environment.
 pub fn stage_into_context(scope: Scope, name: &str, context: &Path) -> Result<Option<String>> {
-    let corp = corp_path(scope, name);
+    let corp = corp_path(scope, name)?;
     if !corp.is_file() {
         return Ok(None);
     }
@@ -402,7 +437,7 @@ pub fn prepare_for_env(
         return Ok(None);
     };
     let report = preflight(Path::new(src))?;
-    let data_dir = cfg::env_data_dir(scope, name);
+    let data_dir = cfg::env_data_dir(scope, name)?;
     materialize_bundles(&report, &data_dir)?;
     // Store the canonicalized path so later `make`/`doctor` runs resolve it
     // regardless of the working directory at creation time.
@@ -514,6 +549,39 @@ mod tests {
         // Overwrite the source with a different bundle -> drift.
         fs::write(&path, shorter_bundle()).unwrap();
         assert!(matches!(drift_status(&ec), DriftStatus::Drifted));
+    }
+
+    /// ENV-6: a rebuild's certificate files are those of the settings it
+    /// builds from, whatever a change that did not finish left there.
+    #[test]
+    fn a_rebuild_aligns_the_certificate_files_with_its_settings() {
+        let env = tempfile::tempdir().unwrap();
+        let (_d, recorded) = write_temp(sample_bundle());
+        let (_e, other) = write_temp(&shorter_bundle());
+        let corp = env.path().join(CERTS_SUBDIR).join(CORP_FILE);
+        let mut ec = native_ec("t");
+        materialize_bundles(&preflight(&other).unwrap(), env.path()).unwrap();
+        align(&ec, env.path()).unwrap();
+        assert!(!corp.exists(), "no bundle is configured");
+
+        ec.cert_bundle = Some(recorded.to_string_lossy().into_owned());
+        ec.cert_fingerprints = fingerprints(&preflight(&recorded).unwrap());
+        materialize_bundles(&preflight(&other).unwrap(), env.path()).unwrap();
+        align(&ec, env.path()).unwrap();
+        let aligned = fs::read(&corp).unwrap();
+        assert_eq!(aligned, cert::normalize_to_pem(&preflight(&recorded).unwrap()));
+
+        // The source has since changed; the materialized copy still holds the
+        // recorded certificates, and the host bundle is rebuilt from it.
+        fs::write(&recorded, shorter_bundle()).unwrap();
+        fs::remove_file(env.path().join(CERTS_SUBDIR).join(HOST_BUNDLE_FILE)).unwrap();
+        align(&ec, env.path()).unwrap();
+        assert_eq!(fs::read(&corp).unwrap(), aligned);
+        assert!(env.path().join(CERTS_SUBDIR).join(HOST_BUNDLE_FILE).is_file());
+
+        fs::write(&corp, b"truncated").unwrap();
+        let err = align(&ec, env.path()).unwrap_err().to_string();
+        assert!(err.contains("mim modify --env t --cert-bundle"), "{err}");
     }
 
     #[test]

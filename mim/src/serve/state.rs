@@ -349,7 +349,7 @@ mod tests {
             name.to_string(), Backend::Container(ContainerEngine::Docker), "base:1".to_string(), None, None,
             Vec::new(), Vec::new(),
         );
-        cfg::write_env_config(scope, name, &ec).unwrap();
+        crate::test_fixtures::write_env(scope, name, &ec).unwrap();
         let rt = ServeRuntime {
             mcp: Vec::new(),
             api: Vec::new(),

@@ -211,10 +211,9 @@ pub const PIXI_CACHE_VOLUME: &str = "morloc-pixi-cache";
 /// host's CA bundle) and reads the lock back; the prefix itself is a Linux tree
 /// that only in-container processes ever execute.
 ///
-/// The name carries the environment's directory name so `volume ls` is readable,
-/// plus a digest of its full path so two environments cannot share a volume --
-/// environment names may contain characters a volume name may not, and are
-/// unique only within a scope.
+/// The name carries the data directory's name, the environment's id, plus a
+/// digest of its full path, so environments of different scopes or users
+/// cannot share a volume.
 pub fn prefix_volume(env_dir: &Path) -> String {
     let path = env_dir.to_string_lossy();
     let readable: String = env_dir

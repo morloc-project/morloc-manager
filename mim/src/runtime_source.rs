@@ -95,7 +95,7 @@ pub(crate) fn local_version_tag(reported_version: &str, ctx: &std::path::Path) -
 /// binary must match the container platform, not necessarily the host.
 pub(crate) fn stage_dev_agent(scope: Scope, name: &str, arch: arch::Arch) -> Result<()> {
     let src = provision::mim_for_triple(&provision::Trust::for_env(scope, name), scope, arch.release_triple())?;
-    let dest_dir = cfg::env_data_dir(scope, name).join(DEV_BIN_SUBDIR);
+    let dest_dir = cfg::env_data_dir(scope, name)?.join(DEV_BIN_SUBDIR);
     std::fs::create_dir_all(&dest_dir).map_err(|e| {
         ManagerError::EnvError(format!("cannot create {}: {e}", dest_dir.display()))
     })?;

@@ -1,14 +1,16 @@
 # Environments (ENV)
 
 ### ENV-1 An environment is a name in a scope
-Intent: ruled 2026-11-15
+Intent: ruled 2026-11-29
 Code: deviates F154
-Tests: a_lookup_refuses_a_name_that_leaves_the_tree, a_listed_legacy_environment_is_found
+Tests: a_lookup_refuses_a_name_that_leaves_the_tree, a_listed_legacy_environment_is_found, rm_removes_an_environment_or_its_remnant, a_rename_or_pin_removal_left_part_way_is_finished_by_running_it_again
 
 The scope is *local* (one user) or *system* (every user on the machine).
 A name is 1-64 characters of ASCII letters, digits, `-`, `_` and `.`,
 starting with a letter or digit, and is unique within its scope. A lookup
-by name tries local, then system.
+by name tries local, then system. An environment also has an id, fixed when
+it is created, that keys its data and engine objects, so a rename changes
+only its name.
 
 ### ENV-2 An environment exists exactly when its configuration record does
 Intent: ruled 2026-11-20
@@ -41,30 +43,37 @@ the host supports it, else a configured or the only installed engine, and
 asks when several are installed. Every backend mim offers supports every
 command not listed as backend-specific.
 
-### ENV-5 The default environment is one name per scope
+### ENV-5 The default environment is one environment per scope
 Intent: proposed
 Code: deviates F16
-Tests: removal_clears_only_the_defaults_that_named_the_environment, nuke_keeps_a_default_that_names_another_scope
+Tests: removal_clears_only_the_defaults_that_named_the_environment, nuke_keeps_a_default_that_names_another_scope, the_displayed_default_is_the_one_commands_use
 
 A command without `--env` acts on the local default if it names an existing
-environment, else on the system default. A system default names a system
-environment; a local default may name either. Removing an environment clears
-only the defaults that named it.
+environment, else on the system default. A default names an environment by
+its id, so a rename keeps it and another environment of the same name does
+not take it. A system default names a system environment; a local default
+may name either. Removing an environment clears only the defaults that
+named it.
 
-### ENV-6 A change that does not finish is marked
-Intent: ruled 2026-11-28
-Code: deviates F162, F163, F164, F165
-Tests: an_unfinished_change_is_marked_until_one_finishes, a_modify_marks_the_environment_only_once_it_has_changed_it, a_failed_rollback_is_reported_with_its_repair
+### ENV-6 A change that does not finish is marked or finished by running it again
+Intent: ruled 2026-11-29
+Code: deviates F166, F168
+Tests: a_rebuild_marks_the_environment_until_one_finishes, only_a_modify_that_rebuilds_marks_the_environment, a_failed_rollback_is_reported_with_its_repair, a_rebuild_aligns_the_certificate_files_with_its_settings, an_interrupted_pin_removal_is_finished_by_running_it_again, an_unfinished_copy_or_removal_is_finished_by_running_it_again, a_rename_or_pin_removal_left_part_way_is_finished_by_running_it_again, an_update_that_cannot_start_leaves_no_mark
 
-A change that fails or is interrupted leaves the environment as it was, or
-marked as interrupted; while it is marked, every command that uses it says
-so and names the repair (`mim update --reinit`, or `mim rm`). `new` is
-ENV-2's: it leaves nothing, or a remnant. A change that finishes clears
-the mark. Rebuilt images and caches may remain either way.
+A change that fails or is interrupted leaves the environment's settings and
+inputs as they were, as the change asked, or recorded as part-way; every
+command that uses the environment reports a part-way change, and running
+the same change again finishes it. Its built state is left as it was or
+marked as interrupted. While marked, every command that uses the
+environment says so and names the repair (`mim update`, `mim update
+--reinit`, or `mim rm`). A change that finishes a rebuild from the recorded
+settings clears the mark; a change that does not rebuild leaves it. `new` is
+ENV-2's: it leaves nothing, or a remnant. Rebuilt images and caches may
+remain either way.
 
 ### ENV-7 Removal removes everything mim made for the environment
 Intent: proposed
-Code: deviates F6, F151, F162
+Code: deviates F6, F151
 Tests: removal_stops_a_native_server, removal_deletes_read_only_directories_it_owns
 
 `rm` stops the environment's server, then removes its configuration, data,
@@ -73,13 +82,13 @@ mounted home) or shared caches. If anything it should remove remains, it
 fails.
 
 ### ENV-8 Concurrent changes of one environment are unsupported
-Intent: ruled 2026-11-28
+Intent: ruled 2026-11-29
 Code: conforms 2026-11-28
-Tests: an_unfinished_change_is_marked_until_one_finishes
+Tests: a_rebuild_marks_the_environment_until_one_finishes
 
 mim does not serialize two changing commands on one environment beyond its
 store lock (DEP-4); running them at once is unsupported. A change that
-finds another one marking the environment refuses rather than joining it.
+starts while another runs on the same environment refuses.
 
 ### ENV-9 The Morloc version moves only when asked
 Intent: proposed

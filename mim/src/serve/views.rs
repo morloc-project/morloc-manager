@@ -7,7 +7,7 @@ use crate::types::*;
 
 /// Add the installed module `module` to the views of `protocols`.
 pub(crate) fn add(scope: Scope, env: &str, ec: &EnvironmentConfig, module: &str, protocols: &[Protocol]) -> Result<()> {
-    let launcher = cfg::env_program_launcher(ec, cfg::env_data_dir(scope, env), module);
+    let launcher = cfg::env_program_launcher(ec, cfg::env_data_dir(scope, env)?, module);
     if !launcher.exists() {
         return Err(ManagerError::EnvError(format!(
             "Module '{module}' is not installed in environment '{env}' \
@@ -52,10 +52,11 @@ mod tests {
         let ec = EnvironmentConfig::new_backend(
             "e".to_string(), Backend::Native, String::new(), None, None, Vec::new(), Vec::new(),
         );
+        crate::test_fixtures::give_id(Scope::Local, "e");
         let err = add(Scope::Local, "e", &ec, "m", &[Protocol::Mcp]).unwrap_err();
         assert!(err.to_string().contains("is not installed"), "{err}");
         assert!(cfg::read_views(Scope::Local, "e").unwrap().protocols_of("m").is_empty(), "nothing written");
-        let launcher = cfg::env_program_launcher(&ec, cfg::env_data_dir(Scope::Local, "e"), "m");
+        let launcher = cfg::env_program_launcher(&ec, cfg::env_data_dir(Scope::Local, "e").unwrap(), "m");
         std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
         std::fs::write(&launcher, "").unwrap();
         add(Scope::Local, "e", &ec, "m", &[Protocol::Mcp]).unwrap();

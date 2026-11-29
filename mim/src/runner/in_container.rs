@@ -44,7 +44,7 @@ pub(crate) fn container_run_env(
     let slurm_bridge = req.slurm_bridge;
     let engine = ec.engine()?;
     let image = ec.active_image().to_string();
-    let data_dir = cfg::env_data_dir(env_scope, &env_name);
+    let data_dir = cfg::env_data_dir(env_scope, &env_name)?;
     ensure_env_ids(env_scope, &env_name, &data_dir);
     let v_data_dir = data_dir.to_string_lossy().to_string();
 
@@ -165,7 +165,7 @@ pub(crate) fn container_serve(
     let env_name = &env.name;
     let engine = ec.engine()?;
     let image = ec.active_image().to_string();
-    let data_dir = cfg::env_data_dir(env.scope, env_name);
+    let data_dir = cfg::env_data_dir(env.scope, env_name)?;
     let container_name = serve::serve_container_name(env.scope, env_name);
     // SERVE-3: a serve is recorded with the store it lives in, so one whose
     // store cannot be told is not started.
@@ -252,7 +252,7 @@ fn run_home_mount(
     if cfg::dir_writable(data_dir) {
         return Ok(None);
     }
-    let home = cfg::system_env_user_home(name);
+    let home = cfg::system_env_user_home(name)?;
     fs::create_dir_all(&home).map_err(|e| {
         ManagerError::EnvError(format!("cannot create {}: {e}", home.display()))
     })?;
@@ -432,11 +432,11 @@ mod tests {
         }
         let _f = ScopeFixture::new(true);
         let ec = cfg::read_env_config(Scope::System, "sys").unwrap();
-        let data = cfg::env_data_dir(Scope::System, "sys");
+        let data = cfg::env_data_dir(Scope::System, "sys").unwrap();
         let home = run_home_mount(Scope::System, "sys", &ec, &data, ContainerEngine::Podman)
             .unwrap()
             .expect("a private home");
-        assert_eq!(std::path::PathBuf::from(&home), cfg::system_env_user_home("sys"));
+        assert_eq!(std::path::PathBuf::from(&home), cfg::system_env_user_home("sys").unwrap());
         assert!(std::path::Path::new(&home).is_dir());
         // Apptainer mounts the host home itself.
         let none = run_home_mount(Scope::System, "sys", &ec, &data, ContainerEngine::Apptainer)
@@ -448,7 +448,7 @@ mod tests {
     fn the_owner_of_an_environment_runs_with_its_own_home() {
         let _f = ScopeFixture::new(false);
         let ec = cfg::read_env_config(Scope::System, "sys").unwrap();
-        let data = cfg::env_data_dir(Scope::System, "sys");
+        let data = cfg::env_data_dir(Scope::System, "sys").unwrap();
         let home = run_home_mount(Scope::System, "sys", &ec, &data, ContainerEngine::Podman).unwrap();
         assert!(home.is_none());
     }

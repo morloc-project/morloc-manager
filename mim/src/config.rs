@@ -206,8 +206,8 @@ pub fn data_dir(scope: Scope) -> PathBuf {
 
 /// The caller's own `$HOME` for runs in system environment `name`, which they
 /// may use but not write.
-pub fn system_env_user_home(name: &str) -> PathBuf {
-    data_dir(Scope::Local).join("system-homes").join(name)
+pub fn system_env_user_home(name: &str) -> Result<PathBuf> {
+    Ok(data_dir(Scope::Local).join("system-homes").join(env_id(Scope::System, name)?))
 }
 
 pub fn env_config_dir(scope: Scope, name: &str) -> PathBuf {
@@ -248,8 +248,80 @@ pub fn env_flags_yaml_path(scope: Scope, name: &str) -> PathBuf {
     env_config_dir(scope, name).join("env.flags.yaml")
 }
 
-pub fn env_data_dir(scope: Scope, name: &str) -> PathBuf {
-    data_dir(scope).join("environments").join(name)
+/// The file holding the id of environment `name`, which keys its data
+/// directory and engine objects so that a rename moves only its config
+/// directory.
+pub fn env_id_path(scope: Scope, name: &str) -> PathBuf {
+    env_config_dir(scope, name).join("id")
+}
+
+pub fn env_id(scope: Scope, name: &str) -> Result<String> {
+    env_id_if_any(scope, name)?.ok_or_else(|| {
+        ManagerError::EnvError(format!(
+            "environment '{name}' has no id in {}; it was made by an older mim. Remove it with \
+             `mim rm {name}` and create it again.",
+            env_id_path(scope, name).display()
+        ))
+    })
+}
+
+/// The id of environment `name`, or `None` when it has no id file.
+pub fn env_id_if_any(scope: Scope, name: &str) -> Result<Option<String>> {
+    let path = env_id_path(scope, name);
+    match fs::read_to_string(&path) {
+        Ok(id) if valid_env_id(id.trim()) => Ok(Some(id.trim().to_string())),
+        Ok(_) => Err(ManagerError::EnvError(format!("{} does not hold an environment id", path.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(ManagerError::EnvError(format!("cannot read {}: {e}", path.display()))),
+    }
+}
+
+pub(crate) fn write_env_id(scope: Scope, name: &str, id: &str) -> Result<()> {
+    write_file_atomic(&env_id_path(scope, name), id.as_bytes())
+}
+
+pub(crate) fn valid_env_id(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The environment of id `id`, as its scope and name. A system scope's
+/// default names only a system environment, so `scopes` limits the search.
+/// Two environments sharing an id (a copied config directory) are refused.
+pub fn find_env_by_id(id: &str, scopes: &[Scope]) -> Result<Option<(Scope, String)>> {
+    let mut found = Vec::new();
+    for &scope in scopes {
+        for name in list_env_names(scope) {
+            if env_id_if_any(scope, &name).ok().flatten().as_deref() == Some(id) {
+                found.push((scope, name));
+            }
+        }
+    }
+    if found.len() > 1 {
+        let names: Vec<String> = found.iter().map(|(_, n)| format!("'{n}'")).collect();
+        return Err(ManagerError::EnvError(format!(
+            "environments {} share the id {id}; one was copied by hand. Remove the copy.",
+            names.join(" and ")
+        )));
+    }
+    Ok(found.pop())
+}
+
+/// A fresh environment id.
+pub(crate) fn new_env_id() -> Result<String> {
+    use std::io::Read;
+    let mut bytes = [0u8; 8];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| ManagerError::EnvError(format!("cannot read /dev/urandom: {e}")))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn env_data_dir_of(scope: Scope, id: &str) -> PathBuf {
+    data_dir(scope).join("environments").join(id)
+}
+
+pub fn env_data_dir(scope: Scope, name: &str) -> Result<PathBuf> {
+    Ok(env_data_dir_of(scope, &env_id(scope, name)?))
 }
 
 /// Path to an environment's exposure config (which modules are served, and how).
@@ -332,7 +404,7 @@ pub fn read_env_config(scope: Scope, name: &str) -> Result<EnvironmentConfig> {
     if !env_listed(scope, name) {
         return Err(ManagerError::ConfigNotFound(yaml_path.display().to_string()));
     }
-    let ec = if yaml_path.is_file() {
+    let mut ec: EnvironmentConfig = if yaml_path.is_file() {
         read_yaml_config(&yaml_path)?
     } else {
         let json_path = env_config_path_legacy_json(scope, name);
@@ -342,6 +414,7 @@ pub fn read_env_config(scope: Scope, name: &str) -> Result<EnvironmentConfig> {
             return Err(ManagerError::ConfigNotFound(yaml_path.display().to_string()));
         }
     };
+    ec.name = name.to_string();
     migrate_env_config(ec)
 }
 
@@ -387,6 +460,10 @@ fn migrate_env_config(mut ec: EnvironmentConfig) -> Result<EnvironmentConfig> {
                 );
                 ec.schema_version = 6;
             }
+            // v6 -> v7: the data directory and engine objects are keyed by the
+            // id beside the record, which takes the name from its directory.
+            // A v6 mim refuses a v7 record rather than misreading it.
+            6 => ec.schema_version = 7,
             v => {
                 return Err(ManagerError::EnvError(format!(
                     "environment '{}' uses env schema v{v} with no migration path to v{}; \
@@ -613,7 +690,7 @@ pub fn find_env_scope(name: &str) -> Result<Scope> {
 /// Whether `name` is an environment of `scope` under exactly that spelling. A
 /// path test alone would let `FOO` find `foo` on a case-folding filesystem,
 /// while every engine name derived from `FOO` names nothing.
-fn env_listed(scope: Scope, name: &str) -> bool {
+pub(crate) fn env_listed(scope: Scope, name: &str) -> bool {
     list_env_names(scope).iter().any(|n| n == name)
 }
 
@@ -1142,12 +1219,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         let cfg = Config {
-            default_env: Some("ml".to_string()),
+            default_id: Some("0123456789abcdef".to_string()),
             backend: Some(Backend::Container(ContainerEngine::Docker)),
         };
         write_config(&path, &cfg).unwrap();
         let cfg2: Config = read_config(&path).unwrap();
-        assert_eq!(cfg2.default_env.as_deref(), Some("ml"));
+        assert_eq!(cfg2.default_id.as_deref(), Some("0123456789abcdef"));
         assert_eq!(cfg2.backend, Some(Backend::Container(ContainerEngine::Docker)));
     }
 
@@ -1199,7 +1276,7 @@ mod tests {
         };
         write_config(&path, &ec).unwrap();
         let ec2: EnvironmentConfig = read_config(&path).unwrap();
-        assert_eq!(ec2.name, "test");
+        assert_eq!(ec2.name, "", "the name is the directory's, not the record's");
         assert_eq!(ec2.shm_size, "1g");
         assert_eq!(ec2.morloc_version, Some(Version::new(0, 67, 0)));
     }

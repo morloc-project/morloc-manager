@@ -59,10 +59,9 @@ pub(crate) fn print_views(env: &str, views: &ViewSet, json: bool) {
         // declaration rather than its source file, so the reader may not know
         // what to type.
         println!("'{env}' presents no views.");
-        let installed = installed_program_names(&cfg::env_data_dir(
-            cfg::find_env_scope(env).unwrap_or(Scope::Local),
-            env,
-        ));
+        let installed = cfg::env_data_dir(cfg::find_env_scope(env).unwrap_or(Scope::Local), env)
+            .map(|d| installed_program_names(&d))
+            .unwrap_or_default();
         if installed.is_empty() {
             println!("  Nothing is installed yet: mim install <src>.loc");
         } else {

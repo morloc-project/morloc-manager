@@ -26,8 +26,8 @@ impl ScopeFixture {
             Vec::new(),
             Vec::new(),
         );
-        cfg::write_env_config(Scope::System, "sys", &ec).unwrap();
-        fs::create_dir_all(cfg::env_data_dir(Scope::System, "sys")).unwrap();
+        write_env(Scope::System, "sys", &ec).unwrap();
+        fs::create_dir_all(cfg::env_data_dir(Scope::System, "sys").unwrap()).unwrap();
         let f = ScopeFixture { tmp };
         if locked {
             f.chmod_system(0o555);
@@ -60,8 +60,27 @@ pub(crate) fn running_as_root() -> bool {
 }
 
 pub(crate) fn write_default(scope: Scope, name: Option<&str>) {
-    let cfg_data = Config { default_env: name.map(str::to_string), ..Config::default() };
+    // A name of no environment records an id of none.
+    let id = name.map(|n| match cfg::find_env_scope(n) {
+        Ok(scope) => cfg::env_id(scope, n).unwrap(),
+        Err(_) => cfg::new_env_id().unwrap(),
+    });
+    let cfg_data = Config { default_id: id, ..Config::default() };
     cfg::write_config(&cfg::config_path(scope), &cfg_data).unwrap();
+}
+
+/// Give environment `name` an id, as `new` does before anything else.
+pub(crate) fn give_id(scope: Scope, name: &str) {
+    let path = cfg::env_id_path(scope, name);
+    if !path.exists() {
+        cfg::write_env_id(scope, name, &cfg::new_env_id().unwrap()).unwrap();
+    }
+}
+
+/// Record environment `name`, giving it an id first if it has none.
+pub(crate) fn write_env(scope: Scope, name: &str, ec: &EnvironmentConfig) -> crate::error::Result<()> {
+    give_id(scope, name);
+    cfg::write_env_config(scope, name, ec)
 }
 
 pub(crate) fn add_env(scope: Scope, name: &str) {
@@ -69,7 +88,7 @@ pub(crate) fn add_env(scope: Scope, name: &str) {
         name.to_string(), Backend::Container(ContainerEngine::Podman),
         CONTAINER_BASE_IMAGE.to_string(), None, None, Vec::new(), Vec::new(),
     );
-    cfg::write_env_config(scope, name, &ec).unwrap();
+    write_env(scope, name, &ec).unwrap();
 }
 
 /// A host command as text: its program, arguments, working directory and the

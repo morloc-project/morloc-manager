@@ -44,11 +44,8 @@ RUN-2. Is it the environment's name or only a flag? The compiler tests only
 non-emptiness. IFC-7 and the manual's variable list should then say
 which (`serve::oci_managed_markers`).
 
-### F16 A system default can resolve to a local environment
-ENV-5 says a system default names a system environment, but defaults are
-bare names resolved local-first, and
-`the_displayed_default_is_the_one_commands_use` asserts that on purpose.
-Also `new --system --set-default` writes the system default, `modify
+### F16 `--set-default` writes different scopes in `new` and `modify`
+ENV-5. `new --system --set-default` writes the system default, `modify
 --set-default` on a system env the caller's local one.
 
 ### F17 `view eval --allow` accepts modules that are not installed
@@ -377,29 +374,22 @@ user config it cannot parse or open as
 setting nothing, so `new` takes the machine-wide engine, or detects one,
 without mentioning the broken file. Read.
 
-### F162 An interrupted rename cannot be repaired
-ENV-6, ENV-7. `rename_environment` moves the config dir and the data dir
-separately (environment.rs); a kill between them, or before the default
-pointers are rewritten, leaves the record under one name and the data
-under the other. `update --reinit` works on a data dir that is not there,
-re-running the rename fails since the old name is gone, and `rm` of either
-name leaks the other's directory. Read.
+### F166 The build hook rebuilds without the change mark
+ENV-6. `mim sync --installed` (envagent::sync_in), run by every `morloc
+install` in an environment, re-solves it under DEP-4 but sets no mark, so
+a kill mid-solve leaves it part-built and unreported. Not checked whether
+the solve is atomic. Read.
 
-### F163 Interrupted dotfiles cannot be finished or taken back
-ENV-6. `apply_dotfiles` retracts the old copy, copies the new one, and
-writes its manifest last (dotfiles.rs), so a kill mid-copy leaves files in
-the home that no manifest names: `--no-dotfiles` finds no manifest and
-`--reinit` does not touch the home; only re-running the same `--dotfiles`
-finishes it. Read.
 
-### F164 Re-running an interrupted pin removal fails
-ENV-6. `remove_snapshot_files` errors on a name already removed, so a
-`modify --no-modules-file a b` killed after removing `a` cannot be
-re-run, and `--reinit` does not touch pins. Read.
+### F168 Each part-way change has its own record and reporter
+ENV-6. The rebuild mark (changing.rs), the pin-removal journal
+(inputs::removal_pending) and the dotfiles pending record are separate,
+wired together by hand in environment::part_way; require_deposited and
+deposit_snapshot_files each patch around the pin journal. One
+per-environment record of the requested change, replayed on re-run, would
+replace them. Design question, not yet a bug.
 
-### F165 The change mark names repairs that do not repair
-ENV-6. The warning offers "run it again" and `update --reinit` for every
-interrupted change, but neither repairs F162-F164, and any finished
-change clears the mark, whatever the interrupted one left; `update` and
-`install` have no path for a failure that changed nothing, so such a
-failure leaves a mark. Read.
+### F169 Old-format records are still read
+Pre-v1 no-back-compat ruling. env.json is still read beside env.yaml
+(config::read_env_config, creating::has_record, environment.rs) and
+expose.yaml beside views.yaml (config::env_views_path_legacy). Read.

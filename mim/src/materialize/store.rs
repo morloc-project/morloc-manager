@@ -143,7 +143,7 @@ pub(crate) fn record_abi_lock_or_warn(
 /// mount is not a host path), and the in-env agent re-adds them on the next
 /// `morloc make`.
 pub(crate) fn gather_env_specs(lock: &envstore::EnvLock, scope: Scope, name: &str) -> Result<Vec<envspec::EnvSpec>> {
-    let env_dir = cfg::env_data_dir(scope, name);
+    let env_dir = cfg::env_data_dir(scope, name)?;
     seed_installed_store(lock, &env_dir)?;
     let ctx = envstore::EnvContext::new(&env_dir);
     let mut specs = ctx.gather_installed()?;

@@ -188,7 +188,7 @@ pub(crate) fn native_run_env(
         }
     }
 
-    let data_dir = cfg::env_data_dir(env.scope, &env.name);
+    let data_dir = cfg::env_data_dir(env.scope, &env.name)?;
     ensure_env_ids(env.scope, &env.name, &data_dir);
     let cwd = std::env::current_dir().unwrap_or_else(|_| data_dir.clone());
     let shell_exe = if req.shell {
@@ -374,7 +374,7 @@ fn native_serve(
     // Exposing an UNSANDBOXED host process off-loopback passes the container
     // path's gates (plaintext ack + a token) so it can't happen by accident.
     check_expose_gates(expose, allow_plaintext, allow_no_auth, token.is_some(), host_port)?;
-    let data_dir = cfg::env_data_dir(scope, env_name);
+    let data_dir = cfg::env_data_dir(scope, env_name)?;
     let mh = data_dir.to_string_lossy().to_string();
     let command = native_router_command(
         &mh, host_port, spec, expose, token.is_some(), eval_allow_no_auth,
@@ -547,8 +547,8 @@ mod tests {
         let ec = EnvironmentConfig::new_backend(
             "n".to_string(), Backend::Native, String::new(), None, None, Vec::new(), Vec::new(),
         );
-        cfg::write_env_config(Scope::Local, "n", &ec).unwrap();
-        std::fs::create_dir_all(cfg::env_data_dir(Scope::Local, "n")).unwrap();
+        crate::test_fixtures::write_env(Scope::Local, "n", &ec).unwrap();
+        std::fs::create_dir_all(cfg::env_data_dir(Scope::Local, "n").unwrap()).unwrap();
         let bin = cfg::data_dir(Scope::Local).join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(bin.join("pixi"), "").unwrap();

@@ -38,8 +38,8 @@ pub(super) fn info(name: Option<String>, system: bool, packages: bool, json: boo
     };
     let scope = envinfo::report_scope(&env_name, system)?;
     // ENV-6
-    if let Some(command) = crate::changing::interrupted(scope, &env_name) {
-        eprintln!("{}", crate::changing::interrupted_warning(&env_name, &command));
+    for note in crate::environment::part_way(scope, &env_name) {
+        eprintln!("{note}");
     }
     let report = envinfo::env_report(scope, &env_name)?;
     match (packages, json) {

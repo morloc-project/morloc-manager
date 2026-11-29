@@ -9,12 +9,10 @@ Options:
   -v, --verbose
           Print container commands to stderr before executing
       --env-name <NAME>
-          Rename the environment. Its directories move, its built image is
-          re-tagged and its solved conda prefix is copied to the volume for the
-          new name; a default that named it follows. Refused while the
-          environment is being served. Container backends only: a native
-          environment's toolchain and programs are built at paths that include
-          its name. No rebuild. The reversal is renaming it back
+          Rename the environment; a default that named it follows. Its data,
+          image and solved conda prefix stay as they are. Refused while the
+          environment is being served. Container backends only. No rebuild. The
+          reversal is renaming it back
       --json
           Output machine-readable JSON instead of human-readable text
       --lang <LANG>
@@ -140,12 +138,10 @@ Options:
           Print container commands to stderr before executing
 
       --env-name <NAME>
-          Rename the environment. Its directories move, its built image is
-          re-tagged and its solved conda prefix is copied to the volume for the
-          new name; a default that named it follows. Refused while the
-          environment is being served. Container backends only: a native
-          environment's toolchain and programs are built at paths that include
-          its name. No rebuild. The reversal is renaming it back
+          Rename the environment; a default that named it follows. Its data,
+          image and solved conda prefix stay as they are. Refused while the
+          environment is being served. Container backends only. No rebuild. The
+          reversal is renaming it back
 
       --json
           Output machine-readable JSON instead of human-readable text

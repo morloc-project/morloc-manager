@@ -506,12 +506,10 @@ what the corresponding flag set:
         /// Environment to modify (default: the default environment)
         #[arg(long)]
         env: Option<String>,
-        /// Rename the environment. Its directories move, its built image is
-        /// re-tagged and its solved conda prefix is copied to the volume for
-        /// the new name; a default that named it follows. Refused while the
-        /// environment is being served. Container backends only: a native
-        /// environment's toolchain and programs are built at paths that
-        /// include its name. No rebuild. The reversal is renaming it back.
+        /// Rename the environment; a default that named it follows. Its data,
+        /// image and solved conda prefix stay as they are. Refused while the
+        /// environment is being served. Container backends only. No rebuild.
+        /// The reversal is renaming it back.
         #[arg(long = "env-name", value_name = "NAME")]
         env_name: Option<String>,
         /// Re-pin language toolchain(s): `lang` or `lang@version` (repeatable /
@@ -1876,8 +1874,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 || base.is_some();
             // Everything except the default pointer lives in the environment's
             // own trees; one list so the scope guard below cannot miss a flag.
-            let changes_env = new_name.is_some()
-                || will_rebuild
+            let changes_other = will_rebuild
                 || dotfiles.is_some()
                 || no_dotfiles
                 || mount_home.is_some()
@@ -1886,7 +1883,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 || touches_flags
                 || !module_snapshots.is_empty()
                 || !no_modules_file.is_empty();
-            if !changes_env && !set_default && !unset_default {
+            if new_name.is_none() && !changes_other && !set_default && !unset_default {
                 return Err(ManagerError::EnvError(
                     "nothing to modify: pass --env-name, --set-default, --unset-default, \
                      --dotfiles, --mount-home, --shm-size, --flagfile, --lang, --cert-bundle, \
@@ -1896,6 +1893,18 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             }
 
             let (env_name, env_scope, mut ec) = resolve_env_or_default(env)?;
+            // ENV-6: a rename that already happened is done.
+            let new_name = match new_name {
+                Some(n) if n == env_name => {
+                    eprintln!("Environment '{env_name}' already has that name.");
+                    None
+                }
+                n => n,
+            };
+            let changes_env = new_name.is_some() || changes_other;
+            if !changes_env && !set_default && !unset_default {
+                return Ok(());
+            }
 
             // ---- Validation that needs the resolved env, done BEFORE any side
             //      effect so an invalid request never leaves partial changes. ----
@@ -1933,13 +1942,11 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                     Some(None)
                 }
                 None => None,
-                // Checked against the data directory the env will have once a
-                // rename in the same command has run.
                 Some(raw) => Some(Some(resolve_mount_home(
                     raw,
                     ec.backend.container_engine(),
                     env_scope,
-                    &cfg::env_data_dir(env_scope, new_name.as_deref().unwrap_or(&env_name)),
+                    &cfg::env_data_dir(env_scope, &env_name)?,
                 )?)),
             };
             if shm_size_change.is_some() {
@@ -1997,7 +2004,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 );
             }
             // ENV-6: a pin file to remove is found before anything changes.
-            crate::inputs::require_deposited(&cfg::env_data_dir(env_scope, &env_name), &no_modules_file)?;
+            crate::inputs::require_deposited(&cfg::env_data_dir(env_scope, &env_name)?, &no_modules_file)?;
             if no_mount_home && ec.mount_home.is_none() {
                 return nothing_to_remove(
                     "host home mounted",
@@ -2021,16 +2028,19 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             // dropping a default the user did not mean to touch.
             if unset_default {
                 let write_scope = if system { Scope::System } else { Scope::Local };
-                let recorded = cfg::read_config::<Config>(&cfg::config_path(write_scope))
-                    .ok()
-                    .and_then(|c| c.default_env);
+                let recorded = environment::recorded_default(write_scope);
+                let id = cfg::env_id(env_scope, &env_name)?;
                 match recorded.as_deref() {
-                    Some(n) if n == env_name => {}
-                    Some(other) => {
+                    Some(r) if r == id => {}
+                    Some(r) => {
+                        let other = cfg::find_env_by_id(r, &[Scope::Local, Scope::System])
+                            .ok()
+                            .flatten()
+                            .map_or_else(|| "an environment that no longer exists".to_string(), |(_, n)| format!("'{n}'"));
                         let which = if system { "system" } else { "personal" };
                         return Err(ManagerError::EnvError(format!(
                             "environment '{env_name}' is not your {which} default \
-                             ('{other}' is); --unset-default clears only this \
+                             ({other} is); --unset-default clears only this \
                              environment's default status."
                         )));
                     }
@@ -2067,24 +2077,33 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 .then(|| require_current_version(&ec, &env_name))
                 .transpose()?;
 
-            // ENV-6: from here the environment is marked until the change
-            // finishes, or a failure has left it as it was.
+            // ENV-6: a rebuild marks the environment from before its
+            // certificates change until it finishes, or a failure has left it
+            // as it was.
             let rebuilds = rebuild_version.is_some();
             if rebuilds {
                 crate::materialize::refuse_rebuild_while_serving(env_scope, &env_name)?;
             }
             // A default is the user's own config, not the environment's.
             let mut change = if changes_env {
-                Some(crate::changing::begin(env_scope, &env_name, "modify")?)
+                Some(crate::changing::begin(env_scope, &env_name)?)
             } else {
                 None
             };
-            let mut changed = false;
-            let mut current_name = env_name.clone();
-            let mut record_changed = false;
+            let mut rebuild_ran = false;
+            // ENV-6: said once the record holding them is written.
+            let mut record_notes: Vec<String> = Vec::new();
             let cert_snapshot = (cert_bundle.is_some() || no_cert_bundle)
-                .then(|| cert::snapshot_certs(env_scope, &env_name));
+                .then(|| cert::snapshot_certs(env_scope, &env_name))
+                .transpose()?;
+            // ENV-6: what refuses a rebuild refuses before the mark.
+            if rebuilds && cert_bundle.is_none() && !no_cert_bundle {
+                cert::recorded_bundle(&ec, &cfg::env_data_dir(env_scope, &env_name)?)?;
+            }
             let outcome = (|| -> Result<()> {
+            if let (true, Some(c)) = (rebuilds, change.as_mut()) {
+                crate::materialize::begin_rebuild(c, env_scope, &env_name, &ec, "modify")?;
+            }
             // Cert bundle: preflight + materialize up front so an invalid bundle
             // aborts here -- before set-default / dotfiles run -- honoring the
             // validate-before-side-effect contract. Snapshot the prior cert files
@@ -2097,36 +2116,11 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             };
 
             // ---- Side effects (all inputs validated) ----
-            // 0. rename: runs first so every later step, and every message,
-            //    addresses the environment by its new name. Whatever the
-            //    validation above materialized into the env directories (the
-            //    certificates) moves with them.
-            let env_name = match &new_name {
-                Some(new) => {
-                    // A rename that fails undoes itself.
-                    ec = environment::rename_environment(env_scope, &env_name, new, &ec)?;
-                    changed = true;
-                    if let Some(c) = change.as_mut() {
-                        c.renamed(env_scope, new);
-                    }
-                    current_name = new.clone();
-                    match environment::effective_default_env_name() {
-                        Some(d) if d == *new => {
-                            eprintln!("Renamed environment '{env_name}' to '{new}' (still the default).")
-                        }
-                        _ => eprintln!("Renamed environment '{env_name}' to '{new}'."),
-                    }
-                    new.clone()
-                }
-                None => env_name,
-            };
             // 1. set-default / unset-default (pure metadata, no rebuild): personal
             //    (local) by default, machine-wide with --system (root).
             if set_default {
                 let write_scope = if system { Scope::System } else { Scope::Local };
-                // An atomic write: it changed nothing if it failed.
-                environment::set_default_environment(&env_name, write_scope)?;
-                changed = true;
+                environment::set_default_environment(env_scope, &env_name, write_scope)?;
                 if system {
                     eprintln!("Set '{env_name}' as the system default environment.");
                 } else {
@@ -2136,7 +2130,6 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             if unset_default {
                 let write_scope = if system { Scope::System } else { Scope::Local };
                 environment::clear_default_environment(write_scope)?;
-                changed = true;
                 if system {
                     eprintln!("'{env_name}' is no longer the system default environment.");
                 } else {
@@ -2157,18 +2150,20 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             //    rebuild. Removal takes back only files still byte-identical to
             //    what was copied, so anything edited in the env stays the user's.
             if let Some(src) = &dotfiles {
-                changed = true;
-                let data_dir = cfg::env_data_dir(env_scope, &env_name);
+                let data_dir = cfg::env_data_dir(env_scope, &env_name)?;
                 apply_dotfiles(ec.backend.container_engine(), &data_dir, src)?;
             }
             if no_dotfiles {
-                changed = true;
-                let data_dir = cfg::env_data_dir(env_scope, &env_name);
-                let report = dotfiles::forget(&data_dir)?;
-                eprintln!(
-                    "Removed {} dotfile(s) copied from {} out of '{env_name}'.",
-                    report.removed, report.source
-                );
+                let data_dir = cfg::env_data_dir(env_scope, &env_name)?;
+                let report = dotfiles::remove(&data_dir)?;
+                if report.source.is_empty() {
+                    eprintln!("Finished removing the dotfiles of '{env_name}'.");
+                } else {
+                    eprintln!(
+                        "Removed {} dotfile(s) copied from {} out of '{env_name}'.",
+                        report.removed, report.source
+                    );
+                }
                 if !report.kept.is_empty() {
                     eprintln!(
                         "Kept {} file(s) edited since they were copied: {}",
@@ -2183,32 +2178,29 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             //     Recorded with the rest of the record, below.
             if let Some(home) = mount_home_change {
                 ec.mount_home = home;
-                record_changed = true;
-                match &ec.mount_home {
-                    Some(p) => eprintln!("Environment '{env_name}' now uses host home {p}."),
-                    None => eprintln!(
+                record_notes.push(match &ec.mount_home {
+                    Some(p) => format!("Environment '{env_name}' now uses host home {p}."),
+                    None => format!(
                         "Environment '{env_name}' now uses its own home; the host \
                          directory was left in place."
                     ),
-                }
+                });
             }
 
             // 2a'. shared memory size: pure metadata read at run time, so no
             //      rebuild; the next `mim run`/`start`/`shell` picks it up.
             if let Some(size) = shm_size_change {
                 ec.shm_size = size;
-                record_changed = true;
-                eprintln!(
+                record_notes.push(format!(
                     "Environment '{env_name}' now gives its container {} of shared memory.",
                     ec.shm_size
-                );
+                ));
             }
 
             // 2a''. engine flag file: replaced whole or removed; read at the next
             //       launch (`run`/`start` phases) or the next image build (`build`,
             //       which the cache key notices), so no rebuild here.
             if let Some(f) = &flagfile {
-                changed = true;
                 install_env_flagfile(env_scope, &env_name, Some(f))?;
                 let has_build = !cfg::read_flag_config(env_scope, &env_name)?
                     .materialize(Phase::Build, ec.engine()?)
@@ -2220,7 +2212,6 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 }
             }
             if no_flagfile {
-                changed = true;
                 cfg::remove_flag_config(env_scope, &env_name)?;
                 eprintln!("Removed the engine flag file of '{env_name}'.");
             }
@@ -2230,8 +2221,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             //     Removals run FIRST so re-depositing a file under a name being
             //     removed in the same command is an update, not a delete.
             if !no_modules_file.is_empty() {
-                changed = true;
-                let data_dir = cfg::env_data_dir(env_scope, &env_name);
+                let data_dir = cfg::env_data_dir(env_scope, &env_name)?;
                 let unpinned = remove_snapshot_files(&data_dir, &no_modules_file)?;
                 eprintln!(
                     "Removed {} module snapshot file(s) from '{env_name}'.",
@@ -2247,8 +2237,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 }
             }
             if !module_snapshots.is_empty() {
-                changed = true;
-                let data_dir = cfg::env_data_dir(env_scope, &env_name);
+                let data_dir = cfg::env_data_dir(env_scope, &env_name)?;
                 deposit_snapshot_files(&data_dir, &module_snapshots)?;
                 eprintln!(
                     "Deposited {} module snapshot file(s) into '{env_name}'.",
@@ -2265,7 +2254,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             //    after a successful build.)
             if let Some(keep) = rebuild_version {
                 // DEP-4, ENV-8
-                let data_dir = cfg::env_data_dir(env_scope, &env_name);
+                let data_dir = cfg::env_data_dir(env_scope, &env_name)?;
                 let lock = adopted_env_lock(&data_dir)?;
                 // Snapshot the requirements-store artifacts the rebuild's prime step
                 // overwrites (toolchain pins + conda extras) BEFORE it runs, so a
@@ -2322,7 +2311,6 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 let pending = Pending { ec: ec.clone(), lang_pins };
                 match rematerialize_with(&lock, env_scope, &env_name, Some(pending), &[], Some(keep), &[], verbose) {
                     Ok(()) => {
-                        changed = true;
                         if let Some(pins) = new_pins {
                             cfg::write_env_inputs(env_scope, &env_name, &EnvInputs { lang_pins: pins })?;
                         }
@@ -2356,35 +2344,60 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                         drop(lock);
                         // The failed rebuild may have rewritten the solved
                         // prefix, which nothing restores.
-                        changed = true;
+                        rebuild_ran = true;
                         return Err(rollback_error(e, &env_name, &failed));
                     }
                 }
             }
             // Without a rebuild, the record is written here, once.
-            if record_changed && !rebuilds {
+            if !record_notes.is_empty() && !rebuilds {
                 cfg::write_env_config(env_scope, &env_name, &ec)?;
+            }
+            for note in &record_notes {
+                eprintln!("{note}");
             }
             Ok(())
             })();
             match outcome {
                 Ok(()) => {
-                    if let Some(c) = change {
-                        c.finish();
+                    // ENV-6: the rename comes last, so a command stopped before
+                    // it is finished by running it again.
+                    let renamed = match &new_name {
+                        Some(new) => environment::rename_environment(env_scope, &env_name, new, &ec)
+                            .map(|_| Some(new))
+                            .map_err(|e| {
+                                ManagerError::EnvError(format!(
+                                    "'{env_name}' was changed as asked, but not renamed to '{new}': {e}"
+                                ))
+                            }),
+                        None => Ok(None),
+                    };
+                    if let (Ok(Some(new)), Some(c)) = (&renamed, change.as_mut()) {
+                        c.renamed(env_scope, new);
+                    }
+                    if let (true, Some(c)) = (rebuilds, change) {
+                        c.rebuilt();
+                    }
+                    match renamed? {
+                        Some(new) if environment::effective_default_env_name().as_deref() == Some(new.as_str()) => {
+                            eprintln!("Renamed environment '{env_name}' to '{new}' (still the default).")
+                        }
+                        Some(new) => eprintln!("Renamed environment '{env_name}' to '{new}'."),
+                        None => {}
                     }
                     Ok(())
                 }
                 Err(e) => {
                     let mut failed = Vec::new();
                     if let Some(snap) = &cert_snapshot {
-                        if let Err(why) = cert::restore_certs(env_scope, &current_name, snap) {
+                        if let Err(why) = cert::restore_certs(env_scope, &env_name, snap) {
                             failed.push(format!("its certificates ({why})"));
                         }
                     }
-                    if let (Some(c), false, true) = (change, changed, failed.is_empty()) {
+                    if let (Some(c), false, true) = (change, rebuild_ran, failed.is_empty()) {
                         c.unchanged();
                     }
-                    Err(rollback_error(e, &current_name, &failed))
+                    Err(rollback_error(e, &env_name, &failed))
                 }
             }
         }
@@ -2448,7 +2461,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             } else {
                 detected
             };
-            let data_dir = cfg::env_data_dir(env_scope, &env_name);
+            let data_dir = cfg::env_data_dir(env_scope, &env_name)?;
             let image = ec.active_image().to_string();
             // A tag that says what it is and does not collide with the
             // environment image it is built on.
@@ -2590,7 +2603,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 ManagerError::EnvError(format!("No serve running for environment '{env_name}'{}", sudo_hint()))
             };
             let rt = cfg::read_serve_runtime(scope, &env_name)?.ok_or_else(not_serving)?;
-            let logs_dir = cfg::env_data_dir(scope, &env_name).join("logs");
+            let logs_dir = cfg::env_data_dir(scope, &env_name)?.join("logs");
             let (container_name, engine) = match rt.handle {
                 ServeHandle::Native { .. } => return tail_file(&logs_dir.join("serve.log"), follow),
                 ServeHandle::Container { name, launch, store } => {
@@ -2715,8 +2728,11 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             // ENV-6: what refuses a rebuild refuses before the mark.
             crate::materialize::refuse_rebuild_while_serving(scope, &env_name)?;
             // DEP-4
-            let lock = adopted_env_lock(&cfg::env_data_dir(scope, &env_name))?;
-            let change = crate::changing::begin(scope, &env_name, "install")?;
+            let data_dir = cfg::env_data_dir(scope, &env_name)?;
+            let lock = adopted_env_lock(&data_dir)?;
+            cert::recorded_bundle(&ec, &data_dir)?;
+            let mut change = crate::changing::begin(scope, &env_name)?;
+            crate::materialize::begin_rebuild(&mut change, scope, &env_name, &ec, "install")?;
             rematerialize_env(&lock, scope, &env_name, &[dry], keep_version.clone(), &[], verbose)?;
             drop(lock);
 
@@ -2738,7 +2754,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                     "--install".to_string(), src.clone(),
                 ]
             };
-            let installed_before = installed_program_names(&cfg::env_data_dir(scope, &env_name));
+            let installed_before = installed_program_names(&cfg::env_data_dir(scope, &env_name)?);
             runner::run_in_env(
                 Some((env_name.clone(), scope, ec)),
                 runner::RunRequest {
@@ -2754,7 +2770,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             )?;
             report_newly_installed(
                 &installed_before,
-                &installed_program_names(&cfg::env_data_dir(scope, &env_name)),
+                &installed_program_names(&cfg::env_data_dir(scope, &env_name)?),
             );
 
             // 4. The build hook (`mim sync --installed`) snapshotted the program's
@@ -2763,11 +2779,11 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             //    them too; the pre-build solve above held them back.
             if has_py_locals {
                 rematerialize_env(
-                    &adopted_env_lock(&cfg::env_data_dir(scope, &env_name))?,
+                    &adopted_env_lock(&cfg::env_data_dir(scope, &env_name)?)?,
                     scope, &env_name, &[], keep_version, &[], verbose,
                 )?;
             }
-            change.finish();
+            change.rebuilt();
             Ok(())
         }
 
@@ -2836,7 +2852,7 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
                 // The install prefix is host-relative: <env data dir>/modules.
                 // Natively this is where the pools search directly; in a
                 // container it is the host side of the mounted state volume.
-                let modules = cfg::env_data_dir(scope, &env_name).join("modules");
+                let modules = cfg::env_data_dir(scope, &env_name)?.join("modules");
                 let path = match lang.as_deref() {
                     None | Some("cpp") | Some("c++") => modules,
                     Some("r") | Some("R") => modules.join("R"),
@@ -2862,6 +2878,10 @@ fn dispatch(verbose: bool, json: bool, cmd: Cmd) -> Result<()> {
             let (env_name, env_scope, ec) = if let Some(ref n) = env {
                 let s = if system { Scope::System } else { cfg::find_env_scope(n)? };
                 let c = cfg::read_env_config(s, n)?;
+                // ENV-6
+                for note in environment::part_way(s, n) {
+                    eprintln!("{note}");
+                }
                 (n.clone(), s, c)
             } else {
                 resolve_env_or_default(None)?
@@ -3696,10 +3716,9 @@ mod tests {
             return;
         }
         let f = ScopeFixture::new(false);
-        // F16: a system default names an environment by name, local first.
+        crate::test_fixtures::add_env(Scope::Local, "l");
         crate::test_fixtures::write_default(Scope::System, Some("l"));
         f.chmod_system(0o555);
-        crate::test_fixtures::add_env(Scope::Local, "l");
         let err = dispatch_args(&["mim", "modify", "--env", "l", "--env-name", "m", "--unset-default", "--system"])
             .unwrap_err();
         assert!(matches!(err, ManagerError::ConfigPermissionDenied(_)), "{err}");
@@ -3760,7 +3779,7 @@ mod tests {
             assert!(err.contains("system environment") && err.contains("requires root"),
                 "{args:?}: {err}");
         }
-        assert!(!cfg::env_data_dir(Scope::System, "sys").join("snapshots").exists());
+        assert!(!cfg::env_data_dir(Scope::System, "sys").unwrap().join("snapshots").exists());
     }
 
     /// ENV-9: installing into an environment with no recorded version must not
@@ -3778,8 +3797,8 @@ mod tests {
             Vec::new(),
             Vec::new(),
         );
-        cfg::write_env_config(Scope::Local, "nov", &ec).unwrap();
-        fs::create_dir_all(cfg::env_data_dir(Scope::Local, "nov")).unwrap();
+        crate::test_fixtures::write_env(Scope::Local, "nov", &ec).unwrap();
+        fs::create_dir_all(cfg::env_data_dir(Scope::Local, "nov").unwrap()).unwrap();
         let err = dispatch_args(&["mim", "install", "--env", "nov", "x.loc"])
             .unwrap_err()
             .to_string();
@@ -3801,8 +3820,8 @@ mod tests {
             Vec::new(),
             Vec::new(),
         );
-        cfg::write_env_config(Scope::Local, "gone", &ec).unwrap();
-        fs::create_dir_all(cfg::env_data_dir(Scope::Local, "gone")).unwrap();
+        crate::test_fixtures::write_env(Scope::Local, "gone", &ec).unwrap();
+        fs::create_dir_all(cfg::env_data_dir(Scope::Local, "gone").unwrap()).unwrap();
         let record = ServeRuntime {
             mcp: vec!["m".to_string()],
             api: Vec::new(),
@@ -3825,19 +3844,40 @@ mod tests {
         assert!(cfg::read_serve_runtime(Scope::Local, "gone").unwrap().is_none());
     }
 
-    /// ENV-6: a `modify` that fails before changing anything leaves the
-    /// environment unmarked; one interrupted after a change leaves it marked,
-    /// and `doctor` and every command that uses it say so.
+    /// ENV-6: an update that cannot start, here because the CA bundle no
+    /// longer holds the certificates the environment was set up with, leaves
+    /// no mark.
     #[test]
-    fn a_modify_marks_the_environment_only_once_it_has_changed_it() {
+    fn an_update_that_cannot_start_leaves_no_mark() {
+        let tmp = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(tmp.path());
+        let bundle = tmp.path().join("ca.pem");
+        fs::write(&bundle, "not a certificate").unwrap();
+        let mut ec = EnvironmentConfig::new_backend(
+            "u".to_string(), Backend::Container(ContainerEngine::Docker), "base:1".to_string(), None,
+            Some(Version::new(0, 98, 1)), Vec::new(), Vec::new(),
+        );
+        ec.cert_bundle = Some(bundle.to_string_lossy().into_owned());
+        ec.cert_fingerprints = vec!["ab12".to_string()];
+        crate::test_fixtures::write_env(Scope::Local, "u", &ec).unwrap();
+        let err = dispatch_args(&["mim", "update", "--env", "u"]).unwrap_err().to_string();
+        assert!(err.contains("--cert-bundle"), "{err}");
+        assert_eq!(crate::changing::interrupted(Scope::Local, "u"), None);
+    }
+
+    /// ENV-6: a `modify` that rebuilds marks the environment, and one that
+    /// fails before changing anything leaves no mark; one that does not
+    /// rebuild never marks it. `doctor` reports a mark, with its repairs.
+    #[test]
+    fn only_a_modify_that_rebuilds_marks_the_environment() {
         let tmp = tempfile::tempdir().unwrap();
         cfg::test_roots::set(tmp.path());
         let ec = EnvironmentConfig::new_backend(
             "n".to_string(), Backend::Native, String::new(), None,
             Some(Version::new(0, 98, 1)), Vec::new(), Vec::new(),
         );
-        cfg::write_env_config(Scope::Local, "n", &ec).unwrap();
-        fs::create_dir_all(cfg::env_data_dir(Scope::Local, "n")).unwrap();
+        crate::test_fixtures::write_env(Scope::Local, "n", &ec).unwrap();
+        fs::create_dir_all(cfg::env_data_dir(Scope::Local, "n").unwrap()).unwrap();
         let missing = tmp.path().join("no-such-bundle.pem");
         let err = dispatch_args(&["mim", "modify", "--env", "n", "--cert-bundle", missing.to_str().unwrap()]);
         let err = err.unwrap_err().to_string();
@@ -3847,26 +3887,91 @@ mod tests {
         // A pin file to remove is found missing before anything changes.
         let err = dispatch_args(&["mim", "modify", "--env", "n", "--set-default", "--no-modules-file", "pins.txt"]);
         assert!(err.unwrap_err().to_string().contains("no deposited pin file"));
-        assert_eq!(crate::changing::interrupted(Scope::Local, "n"), None);
         assert_eq!(crate::environment::effective_default(), None, "the default was not set");
 
-        // A step that fails having changed nothing leaves no mark: the
-        // default cannot be written, and the shm size was held unrecorded.
         let d = EnvironmentConfig::new_backend(
             "d".to_string(), Backend::Container(ContainerEngine::Docker), "base:1".to_string(), None,
             Some(Version::new(0, 98, 1)), Vec::new(), Vec::new(),
         );
-        cfg::write_env_config(Scope::Local, "d", &d).unwrap();
+        crate::test_fixtures::write_env(Scope::Local, "d", &d).unwrap();
         fs::write(cfg::config_path(Scope::Local), "engine: [").unwrap();
         let err = dispatch_args(&["mim", "modify", "--env", "d", "--set-default", "--shm-size", "1g"]);
         assert!(err.is_err());
-        assert_eq!(crate::changing::interrupted(Scope::Local, "d"), None);
-        assert_eq!(cfg::read_env_config(Scope::Local, "d").unwrap().shm_size, d.shm_size);
+        assert_eq!(cfg::read_env_config(Scope::Local, "d").unwrap().shm_size, d.shm_size, "held unrecorded");
         fs::remove_file(cfg::config_path(Scope::Local)).unwrap();
-        drop(crate::changing::begin(Scope::Local, "d", "modify").unwrap());
+        dispatch_args(&["mim", "modify", "--env", "d", "--shm-size", "1g"]).unwrap();
+        assert!(!cfg::env_config_dir(Scope::Local, "d").join(".changing").exists());
 
+        let mut left = crate::changing::begin(Scope::Local, "d").unwrap();
+        left.rebuilding("modify").unwrap();
+        drop(left);
+        dispatch_args(&["mim", "modify", "--env", "d", "--shm-size", "2g"]).unwrap();
+        assert_eq!(crate::changing::interrupted(Scope::Local, "d").as_deref(), Some("modify"), "a change that does not rebuild leaves the mark");
         let report = crate::doctor::doctor(ContainerEngine::Docker, false, "d", Scope::Local, &d, false, false, &mut |_| {});
         assert!(report.checks.iter().any(|c| c.result == "error" && c.message.contains("mim update --env d --reinit")));
+    }
+
+    /// ENV-6: a rename moves only the config directory, so it is whole or not
+    /// at all; one stopped after repointing the default, and a pin removal
+    /// stopped part-way, are reported and finished by running them again.
+    #[test]
+    fn a_rename_or_pin_removal_left_part_way_is_finished_by_running_it_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        cfg::test_roots::set(tmp.path());
+        let make = |name: &str| {
+            crate::test_fixtures::give_id(Scope::Local, name);
+            let mut ec = EnvironmentConfig::new_backend(
+                name.to_string(), Backend::Container(ContainerEngine::Docker), "base:1".to_string(), None,
+                Some(Version::new(0, 98, 1)), Vec::new(), Vec::new(),
+            );
+            let data = cfg::env_data_dir(Scope::Local, name).unwrap();
+            fs::create_dir_all(data.join("home")).unwrap();
+            ec.mount_home = Some(data.join("home").to_string_lossy().into_owned());
+            crate::test_fixtures::write_env(Scope::Local, name, &ec).unwrap();
+            data
+        };
+        let data = make("a");
+        dispatch_args(&["mim", "modify", "--env", "a", "--set-default"]).unwrap();
+        dispatch_args(&["mim", "modify", "--env", "a", "--env-name", "b"]).unwrap();
+        let ec = cfg::read_env_config(Scope::Local, "b").unwrap();
+        assert_eq!(ec.name, "b");
+        assert_eq!(cfg::env_data_dir(Scope::Local, "b").unwrap(), data, "the data stays where it was");
+        assert_eq!(ec.mount_home.unwrap(), data.join("home").to_string_lossy());
+        assert!(!cfg::env_config_dir(Scope::Local, "a").exists());
+        assert_eq!(crate::environment::effective_default_env_name().as_deref(), Some("b"));
+
+        // Run again through the default once it has happened, it is done.
+        make("c");
+        dispatch_args(&["mim", "modify", "--env", "c", "--set-default"]).unwrap();
+        dispatch_args(&["mim", "modify", "--env-name", "d"]).unwrap();
+        dispatch_args(&["mim", "modify", "--env-name", "d"]).unwrap();
+        assert!(cfg::read_env_config(Scope::Local, "d").is_ok() && !cfg::env_config_dir(Scope::Local, "c").exists());
+        assert_eq!(crate::environment::effective_default_env_name().as_deref(), Some("d"));
+
+        let snapshots = cfg::env_data_dir(Scope::Local, "d").unwrap().join("snapshots");
+        fs::create_dir_all(&snapshots).unwrap();
+        fs::write(snapshots.join("y.txt"), "m abc\n").unwrap();
+        fs::write(snapshots.join(".removing.json"), r#"["x.txt","y.txt"]"#).unwrap();
+        let notes = crate::environment::part_way(Scope::Local, "d");
+        assert!(notes.iter().any(|n| n.contains("--no-modules-file x.txt --no-modules-file y.txt")), "{notes:?}");
+        dispatch_args(&["mim", "modify", "--env", "d", "--shm-size", "2g"]).unwrap();
+        assert!(snapshots.join("y.txt").exists(), "only running it again finishes it");
+        dispatch_args(&["mim", "modify", "--env", "d", "--no-modules-file", "x.txt", "--no-modules-file", "y.txt"]).unwrap();
+        assert!(!snapshots.join("y.txt").exists() && !snapshots.join(".removing.json").exists());
+        assert!(crate::environment::part_way(Scope::Local, "d").is_empty());
+
+        let home = tmp.path().join("h");
+        dispatch_args(&["mim", "modify", "--env", "d", "--env-name", "g", "--mount-home", &home.to_string_lossy()]).unwrap();
+        assert_eq!(cfg::read_env_config(Scope::Local, "g").unwrap().mount_home.unwrap(), home.to_string_lossy());
+        dispatch_args(&["mim", "modify", "--env", "g", "--env-name", "d", "--no-mount-home"]).unwrap();
+
+        // A setting recorded inside the config directory would not survive it.
+        let mut ec = cfg::read_env_config(Scope::Local, "d").unwrap();
+        ec.cert_bundle = Some(cfg::env_config_dir(Scope::Local, "d").join("ca.pem").to_string_lossy().into_owned());
+        cfg::write_env_config(Scope::Local, "d", &ec).unwrap();
+        let err = dispatch_args(&["mim", "modify", "--env", "d", "--env-name", "e"]).unwrap_err().to_string();
+        assert!(err.contains("inside its config directory"), "{err}");
+        assert!(cfg::read_env_config(Scope::Local, "d").is_ok());
     }
 
     /// SERVE-7: `logs` looks for the server where its record says it was
@@ -3879,7 +3984,7 @@ mod tests {
             "e".to_string(), Backend::Container(ContainerEngine::Podman), "base:1".to_string(), None, None,
             Vec::new(), Vec::new(),
         );
-        cfg::write_env_config(Scope::Local, "e", &ec).unwrap();
+        crate::test_fixtures::write_env(Scope::Local, "e", &ec).unwrap();
         let mut store = container::current_store(ContainerEngine::Docker).unwrap();
         store.uid += 1;
         let record = ServeRuntime {
@@ -3910,8 +4015,8 @@ mod tests {
             "n".to_string(), Backend::Native, String::new(), None,
             Some(Version::new(0, 98, 1)), Vec::new(), Vec::new(),
         );
-        cfg::write_env_config(Scope::Local, "n", &ec).unwrap();
-        fs::create_dir_all(cfg::env_data_dir(Scope::Local, "n")).unwrap();
+        crate::test_fixtures::write_env(Scope::Local, "n", &ec).unwrap();
+        fs::create_dir_all(cfg::env_data_dir(Scope::Local, "n").unwrap()).unwrap();
         let mut foreign = std::process::Command::new("sleep");
         foreign.arg("60").process_group(0);
         let mut child = foreign.spawn().unwrap();
@@ -3973,8 +4078,7 @@ mod tests {
         dispatch_args(&["mim", "nuke", "--yes"]).unwrap();
         assert!(cfg::list_env_names(Scope::Local).is_empty());
         assert_eq!(environment::effective_default(), Some(("sys".to_string(), Scope::System)));
-        let local = cfg::read_config::<Config>(&cfg::config_path(Scope::Local)).unwrap();
-        assert_eq!(local.default_env.as_deref(), Some("sys"));
+        assert_eq!(environment::recorded_default(Scope::Local), cfg::env_id(Scope::System, "sys").ok());
     }
 
     /// `doctor --system` names a scope for `--env`, so it is refused without one.
@@ -4151,13 +4255,9 @@ mod tests {
             Some(bundle.to_string_lossy().into_owned()), true, false, false, &snapshots,
         );
         assert!(err.is_err());
-        assert!(!cfg::env_data_dir(Scope::Local, "e").exists());
         assert!(!cfg::env_config_dir(Scope::Local, "e").exists());
         assert!(creating::list_remnants(Scope::Local).is_empty());
-
-        fs::create_dir_all(cfg::env_data_dir(Scope::Local, "old").join("home")).unwrap();
-        assert_eq!(creating::list_remnants(Scope::Local).len(), 1);
-        dispatch_args(&["mim", "rm", "old"]).unwrap();
-        assert!(!cfg::env_data_dir(Scope::Local, "old").exists());
+        let data = cfg::data_dir(Scope::Local).join("environments");
+        assert!(fs::read_dir(data).map_or(true, |d| d.count() == 0), "no data is left");
     }
 }

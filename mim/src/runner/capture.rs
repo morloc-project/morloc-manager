@@ -78,7 +78,7 @@ fn native_capture_env(scope: Scope, name: &str, args: &[String]) -> Result<Strin
              Run 'mim update --env {name}' to provision its toolchain."
         ))
     })?;
-    let data_dir = cfg::env_data_dir(scope, name);
+    let data_dir = cfg::env_data_dir(scope, name)?;
     // Preserve the caller's cwd: the envspec target is a cwd-relative source path.
     let cwd = std::env::current_dir().unwrap_or_else(|_| data_dir.clone());
     let mut cmd = native_capture_command(&runtime, &data_dir, &cwd, args)?;
@@ -137,7 +137,7 @@ fn container_capture_env(
             "Image '{image}' not found. Run 'mim update --env {name}' to build it."
         )));
     }
-    let data_dir = cfg::env_data_dir(scope, name);
+    let data_dir = cfg::env_data_dir(scope, name)?;
     let v_data_dir = data_dir.to_string_lossy().to_string();
     let cwd = work_mount_dir()?;
     let mut extra_flags = flag_source(scope, name, flagfile)?.materialize(Phase::Run, engine);

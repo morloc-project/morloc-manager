@@ -1,6 +1,6 @@
-//! ENV-6: a change of an environment marks it until the change finishes, so
+//! ENV-6: a rebuild of an environment marks it until a rebuild finishes, so
 //! one that fails or is interrupted leaves a mark that every later command
-//! reports, with the repair.
+//! reports, with the repair. ENV-8: every change holds the mark's lock.
 
 use std::fs;
 use std::io::Write;
@@ -16,36 +16,29 @@ fn mark_path(scope: Scope, name: &str) -> PathBuf {
     cfg::env_config_dir(scope, name).join(MARK)
 }
 
-/// A change of an environment in progress. Dropped unfinished, it leaves the
-/// mark; `finish` clears it.
+/// A change of an environment in progress (ENV-6, ENV-8).
 pub(crate) struct Change {
     path: PathBuf,
-    /// A mark an earlier change left, which this one keeps until it finishes.
+    /// A mark an earlier rebuild left.
     inherited: bool,
-    _lock: nix::fcntl::Flock<fs::File>,
+    marked: bool,
+    lock: nix::fcntl::Flock<fs::File>,
 }
 
-/// Mark environment `name` of `scope` as being changed by `mim <command>`.
-/// A mark an earlier change left keeps naming that change. ENV-8: a change
-/// already running refuses this one.
-pub(crate) fn begin(scope: Scope, name: &str, command: &str) -> Result<Change> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+/// Begin a change of environment `name` of `scope`. ENV-8: a change already
+/// running refuses this one.
+pub(crate) fn begin(scope: Scope, name: &str) -> Result<Change> {
+    use std::os::unix::fs::MetadataExt;
     let path = mark_path(scope, name);
     // A command that only looks for the mark holds it for a moment; a change
     // that finished as this one opened the mark leaves it holding a deleted
     // file, so the lock must be on the file still at the path.
     for _ in 0..20 {
-        if let Some(mut lock) = crate::creating::try_lock(&path, true)? {
-            let held = lock.metadata().map(|m| m.ino()).ok();
-            if held.is_some() && held == fs::metadata(&path).map(|m| m.ino()).ok() {
-                let inherited = lock.metadata().map(|m| m.len() > 0).unwrap_or(false);
-                if !inherited {
-                    lock.write_all(command.as_bytes())
-                        .map_err(|e| ManagerError::EnvError(format!("cannot write {}: {e}", path.display())))?;
-                }
-                // Readable by everyone who can use the environment.
-                let _ = lock.set_permissions(fs::Permissions::from_mode(0o644));
-                return Ok(Change { path, inherited, _lock: lock });
+        if let Some(lock) = crate::creating::try_lock(&path, true)? {
+            let held = lock.metadata().ok();
+            if held.is_some() && held.as_ref().map(|m| m.ino()) == fs::metadata(&path).map(|m| m.ino()).ok() {
+                let inherited = held.is_some_and(|m| m.len() > 0);
+                return Ok(Change { path, inherited, marked: false, lock });
             }
             continue;
         }
@@ -55,27 +48,54 @@ pub(crate) fn begin(scope: Scope, name: &str, command: &str) -> Result<Change> {
 }
 
 impl Change {
+    /// Whether an earlier rebuild left the environment marked.
+    pub(crate) fn inherited(&self) -> bool {
+        self.inherited
+    }
+
+    /// A rebuild by `mim <command>` starts. A mark an earlier one left keeps
+    /// naming that one.
+    pub(crate) fn rebuilding(&mut self, command: &str) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        if !self.inherited && !self.marked {
+            let mut file = &*self.lock;
+            file.write_all(command.as_bytes())
+                .map_err(|e| ManagerError::EnvError(format!("cannot write {}: {e}", self.path.display())))?;
+            // Readable by everyone who can use the environment.
+            let _ = file.set_permissions(fs::Permissions::from_mode(0o644));
+            self.marked = true;
+        }
+        Ok(())
+    }
+
     /// The environment was renamed to `name`, its mark with it.
     pub(crate) fn renamed(&mut self, scope: Scope, name: &str) {
         self.path = mark_path(scope, name);
     }
 
-    /// The change finished.
-    pub(crate) fn finish(self) {
-        let _ = fs::remove_file(&self.path);
+    /// A rebuild from the recorded settings finished: no mark is left.
+    pub(crate) fn rebuilt(mut self) {
+        self.inherited = false;
+        self.marked = false;
     }
 
-    /// The change failed having changed nothing: the environment is as it
+    /// The rebuild failed having changed nothing: the environment is as it
     /// was, marked or not.
-    pub(crate) fn unchanged(self) {
-        if !self.inherited {
+    pub(crate) fn unchanged(mut self) {
+        self.marked = false;
+    }
+}
+
+impl Drop for Change {
+    fn drop(&mut self) {
+        if !self.inherited && !self.marked {
             let _ = fs::remove_file(&self.path);
         }
     }
 }
 
-/// The command whose change of `name` failed or was interrupted, if one did.
-/// A change still running is not one. Needs only read access.
+/// The command whose rebuild of `name` failed or was interrupted, if one did.
+/// A rebuild still running is not one. Needs only read access.
 pub(crate) fn interrupted(scope: Scope, name: &str) -> Option<String> {
     use nix::fcntl::{Flock, FlockArg};
     use std::io::Read;
@@ -93,10 +113,16 @@ pub(crate) fn interrupted(scope: Scope, name: &str) -> Option<String> {
 
 /// What a command using a marked environment says.
 pub(crate) fn interrupted_warning(name: &str, command: &str) -> String {
+    let unrecorded = if command.starts_with("modify") {
+        " The settings that `mim modify` was changing were not recorded; run it again to apply them."
+    } else {
+        ""
+    };
     format!(
-        "Warning: '{name}' was left part-way through `mim {command}`, which failed or was \
-         interrupted. Run it again to finish it, repair the environment with \
-         `mim update --env {name} --reinit`, or remove it with `mim rm {name}`."
+        "Warning: a rebuild of '{name}' by `mim {command}` failed or was interrupted, so it \
+         may be part-built. Rebuild it from its recorded settings with `mim update --env \
+         {name}`, from scratch with `mim update --env {name} --reinit`, or remove it with \
+         `mim rm {name}`.{unrecorded}"
     )
 }
 
@@ -104,39 +130,56 @@ pub(crate) fn interrupted_warning(name: &str, command: &str) -> String {
 mod tests {
     use super::*;
 
-    /// ENV-6: a change that finishes leaves no mark; one dropped unfinished,
-    /// as on a failure, leaves one naming its command. ENV-8: a second change
-    /// refuses while the first runs, and an unfinished one is not reported
-    /// as interrupted until it has stopped.
+    /// ENV-6: only a rebuild marks the environment, and only a rebuild that
+    /// finishes clears the mark; a change that does not rebuild leaves it.
+    /// ENV-8: a second change refuses while the first runs, and an
+    /// unfinished rebuild is not reported as interrupted until it has stopped.
     #[test]
-    fn an_unfinished_change_is_marked_until_one_finishes() {
+    fn a_rebuild_marks_the_environment_until_one_finishes() {
         let roots = tempfile::tempdir().unwrap();
         cfg::test_roots::set(roots.path());
         fs::create_dir_all(cfg::env_config_dir(Scope::Local, "e")).unwrap();
-        begin(Scope::Local, "e", "modify").unwrap().finish();
-        assert_eq!(interrupted(Scope::Local, "e"), None);
+        drop(begin(Scope::Local, "e").unwrap());
+        assert_eq!(interrupted(Scope::Local, "e"), None, "a change that does not rebuild sets no mark");
+        assert!(!mark_path(Scope::Local, "e").exists());
 
-        let running = begin(Scope::Local, "e", "modify").unwrap();
+        let mut running = begin(Scope::Local, "e").unwrap();
+        running.rebuilding("modify").unwrap();
         assert_eq!(interrupted(Scope::Local, "e"), None, "still running");
-        let err = begin(Scope::Local, "e", "update").err().unwrap().to_string();
+        let err = begin(Scope::Local, "e").err().unwrap().to_string();
         assert!(err.contains("being changed by another mim"), "{err}");
         drop(running);
         assert_eq!(interrupted(Scope::Local, "e").as_deref(), Some("modify"));
 
-        begin(Scope::Local, "e", "install").unwrap().unchanged();
+        let next = begin(Scope::Local, "e").unwrap();
+        assert!(next.inherited());
+        drop(next);
+        assert_eq!(interrupted(Scope::Local, "e").as_deref(), Some("modify"), "a change that does not rebuild leaves it");
+        let mut failed = begin(Scope::Local, "e").unwrap();
+        failed.rebuilding("install").unwrap();
+        failed.unchanged();
         assert_eq!(interrupted(Scope::Local, "e").as_deref(), Some("modify"), "an earlier mark is kept, and named");
-        begin(Scope::Local, "e", "update").unwrap().finish();
-        assert_eq!(interrupted(Scope::Local, "e"), None, "a change that finishes clears the mark");
-        begin(Scope::Local, "e", "modify").unwrap().unchanged();
+        let mut update = begin(Scope::Local, "e").unwrap();
+        update.rebuilding("update").unwrap();
+        update.rebuilt();
+        assert_eq!(interrupted(Scope::Local, "e"), None, "a finished rebuild clears the mark");
+        let mut failed = begin(Scope::Local, "e").unwrap();
+        failed.rebuilding("modify").unwrap();
+        failed.unchanged();
         assert_eq!(interrupted(Scope::Local, "e"), None, "a failure that changed nothing leaves no mark");
 
         // Read access is enough to see a mark.
-        drop(begin(Scope::Local, "e", "modify").unwrap());
+        let mut left = begin(Scope::Local, "e").unwrap();
+        left.rebuilding("modify").unwrap();
+        drop(left);
         let path = mark_path(Scope::Local, "e");
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
         assert_eq!(interrupted(Scope::Local, "e").as_deref(), Some("modify"));
         let warning = interrupted_warning("e", "modify");
-        assert!(warning.contains("mim update --env e --reinit") && warning.contains("mim rm e"), "{warning}");
+        for repair in ["mim update --env e`", "mim update --env e --reinit", "mim rm e", "run it again"] {
+            assert!(warning.contains(repair), "{warning}");
+        }
+        assert!(!interrupted_warning("e", "update").contains("run it again"));
     }
 }

@@ -315,7 +315,7 @@ const OUTPUT_SITES: &[(&str, usize)] = &[
     ("doctor.rs", 2),
     ("dotfiles.rs", 2),
     ("envagent.rs", 10),
-    ("environment.rs", 6),
+    ("environment.rs", 2),
     ("envlock.rs", 1),
     ("fhs.rs", 1),
     ("freeze.rs", 15),
@@ -468,7 +468,7 @@ fn a_lost_continuation_is_told_from_alignment() {
 /// changing it is not seen.
 const CONTAINER_BUILDERS: &[(&str, usize, &str)] = &[
     ("runner/launch.rs", 1, "every process in an environment"),
-    ("container.rs", 2, "copying a volume; handing files back to the caller"),
+    ("container.rs", 1, "handing files back to the caller"),
     ("environment.rs", 1, "asking an image for its morloc version"),
     ("requirements.rs", 1, "probing a base image before it is built on"),
     ("freeze.rs", 1, "the linkage check of a frozen image, which stands alone"),

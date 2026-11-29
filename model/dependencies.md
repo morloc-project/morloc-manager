@@ -42,8 +42,7 @@ program's local packages, the solve, the binding build and the snapshot
 sweep. The manager holds it around its own solves only, never across a
 build, which takes it through the hook. A lock is taken on the file the
 store holds when it is granted: a waiter whose file was replaced (the
-environment removed or renamed, and another made in its place) locks the
-current one. Only the manager creates a store. Model: tla/EnvWorld.tla
+environment removed, and another made in its place) locks the current one. Only the manager creates a store. Model: tla/EnvWorld.tla
 (no_manager_lock, write_before_check).
 
 ### DEP-5 A failed solve leaves the recorded requirements as they were
@@ -119,8 +118,8 @@ Every managed process carries `_MORLOC_ENV_STORE`, the environment's store
 as that process sees it. The build hook reads its specs, pins and lock from
 it, never from `MORLOC_STATE`, so a build under another state changes the
 environment's world and no other. A hook started without it, or whose
-store does not exist (the environment was renamed or removed since the
-process started), refuses before writing anything. Model: tla/EnvWorld.tla
+store does not exist (the environment was removed since the process
+started), refuses before writing anything. Model: tla/EnvWorld.tla
 (state_store).
 
 ### DEP-12 A store is never solved into another environment's project

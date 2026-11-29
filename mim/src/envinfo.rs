@@ -264,7 +264,7 @@ pub(crate) fn report_scope(name: &str, system: bool) -> Result<Scope> {
 /// Gather what `info` reports about environment `env_name` of `scope`.
 pub(crate) fn env_report(scope: Scope, env_name: &str) -> Result<EnvReport> {
     let ec = cfg::read_env_config(scope, env_name)?;
-    let data_dir = cfg::env_data_dir(scope, env_name);
+    let data_dir = cfg::env_data_dir(scope, env_name)?;
     let engine = ec.backend.container_engine();
     let is_oci = matches!(engine, Some(e) if e.is_oci());
     let dep_ctx = envstore::EnvContext::new(&data_dir);

@@ -123,11 +123,13 @@ fn validate_snapshot_set(env_dir: &std::path::Path, files: &[(String, String)]) 
     // Effective set = this deposit + existing snapshot files it does not replace.
     let mut effective: Vec<(String, String)> = files.to_vec();
     let dir = env_dir.join("snapshots");
+    let removing = removal_pending(env_dir).unwrap_or_default();
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || basenames.contains(name.as_str()) {
-                continue; // skip dotfiles and files this deposit overwrites
+            // Dotfiles, files this deposit overwrites, and files being removed.
+            if name.starts_with('.') || basenames.contains(name.as_str()) || removing.contains(&name) {
+                continue;
             }
             if let Ok(content) = std::fs::read_to_string(e.path()) {
                 effective.push((name, content));
@@ -171,9 +173,11 @@ pub(crate) fn deposited_snapshot_names(env_dir: &std::path::Path) -> Vec<String>
     names
 }
 
-/// Fail unless each of `names` is a pin file deposited in `env_dir`.
+/// Fail unless each of `names` is a pin file deposited in `env_dir`, or one a
+/// removal left part-way is removing.
 pub(crate) fn require_deposited(env_dir: &std::path::Path, names: &[String]) -> Result<()> {
-    match names.iter().find(|n| !env_dir.join("snapshots").join(n).is_file()) {
+    let removing = removal_pending(env_dir).unwrap_or_default();
+    match names.iter().find(|n| !removing.contains(n) && !env_dir.join("snapshots").join(n).is_file()) {
         Some(name) => Err(ManagerError::EnvError(format!(
             "environment has no deposited pin file named '{name}'. Run \
              `mim info <env>` to see the deposited names."
@@ -205,8 +209,7 @@ pub(crate) fn validate_snapshot_removals(names: &[String]) -> Result<()> {
 }
 
 /// Remove deposited module-pin files by name and report the modules that lose
-/// their last pin as a result. A name that is not deposited is a hard error, so a
-/// typo is reported rather than silently doing nothing.
+/// their last pin as a result. A name that is not deposited is an error.
 ///
 /// Removal can only ever shrink the pin set, so it cannot create the cross-file
 /// hash conflict `validate_snapshot_set` guards against -- but it can leave a
@@ -214,23 +217,20 @@ pub(crate) fn validate_snapshot_removals(names: &[String]) -> Result<()> {
 /// warn about.
 pub(crate) fn remove_snapshot_files(env_dir: &std::path::Path, names: &[String]) -> Result<Vec<String>> {
     use std::collections::BTreeSet;
+    require_deposited(env_dir, names)?;
     let dir = env_dir.join("snapshots");
+    // ENV-6: the removal is recorded whole before any file goes, so running it
+    // again finishes one left part-way.
+    let mut all = removal_pending(env_dir).unwrap_or_default();
+    all.extend(names.iter().filter(|n| !all.contains(n)).cloned().collect::<Vec<_>>());
     let mut removed_pins: BTreeSet<String> = BTreeSet::new();
-    for name in names {
-        let path = dir.join(name);
-        if !path.is_file() {
-            return Err(ManagerError::EnvError(format!(
-                "environment has no deposited pin file named '{name}'. Run \
-                 `mim info <env>` to see the deposited names."
-            )));
-        }
-        if let Ok(content) = std::fs::read_to_string(&path) {
+    for name in &all {
+        if let Ok(content) = std::fs::read_to_string(dir.join(name)) {
             removed_pins.extend(parse_snapshot_pins(&content).into_iter().map(|(m, _)| m));
         }
-        std::fs::remove_file(&path).map_err(|e| {
-            ManagerError::EnvError(format!("cannot remove {}: {e}", path.display()))
-        })?;
     }
+    crate::config::write_config(&removal_path(env_dir), &all)?;
+    finish_snapshot_removal(env_dir)?;
     // A module still named by a surviving file keeps its pin, so subtract what
     // remains rather than reporting everything the removed files mentioned.
     let mut surviving: BTreeSet<String> = BTreeSet::new();
@@ -247,11 +247,50 @@ pub(crate) fn remove_snapshot_files(env_dir: &std::path::Path, names: &[String])
     Ok(removed_pins.difference(&surviving).cloned().collect())
 }
 
+fn removal_path(env_dir: &std::path::Path) -> std::path::PathBuf {
+    env_dir.join("snapshots").join(".removing.json")
+}
+
+/// The pin files a removal left part-way was removing.
+pub(crate) fn removal_pending(env_dir: &std::path::Path) -> Option<Vec<String>> {
+    let names: Vec<String> = crate::config::read_config(&removal_path(env_dir)).ok()?;
+    validate_snapshot_removals(&names).ok()?;
+    Some(names)
+}
+
+fn finish_snapshot_removal(env_dir: &std::path::Path) -> Result<()> {
+    let path = removal_path(env_dir);
+    let names: Vec<String> = crate::config::read_config(&path)?;
+    validate_snapshot_removals(&names)?;
+    for name in &names {
+        let file = env_dir.join("snapshots").join(name);
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(ManagerError::EnvError(format!("cannot remove {}: {e}", file.display())));
+            }
+            _ => {}
+        }
+    }
+    std::fs::remove_file(&path)
+        .map_err(|e| ManagerError::EnvError(format!("cannot remove {}: {e}", path.display())))
+}
+
 pub(crate) fn deposit_snapshot_files(env_dir: &std::path::Path, files: &[(String, String)]) -> Result<()> {
     if files.is_empty() {
         return Ok(());
     }
     validate_snapshot_set(env_dir, files)?;
+    // A file deposited again is no longer one a stopped removal removes.
+    if let Some(pending) = removal_pending(env_dir) {
+        let rest: Vec<String> = pending.into_iter().filter(|n| !files.iter().any(|(b, _)| b == n)).collect();
+        let path = removal_path(env_dir);
+        if rest.is_empty() {
+            std::fs::remove_file(&path)
+                .map_err(|e| ManagerError::EnvError(format!("cannot remove {}: {e}", path.display())))?;
+        } else {
+            crate::config::write_config(&path, &rest)?;
+        }
+    }
     let dir = env_dir.join("snapshots");
     std::fs::create_dir_all(&dir).map_err(|e| {
         ManagerError::EnvError(format!("cannot create {}: {e}", dir.display()))
@@ -416,16 +455,29 @@ mod tests {
         assert_eq!(unpinned, vec!["weena/foo".to_string()]);
     }
 
+    /// ENV-6: a removal of pin files that was interrupted is reported and
+    /// finished by running it again.
     #[test]
-    fn remove_snapshot_files_rejects_an_undeposited_name() {
+    fn an_interrupted_pin_removal_is_finished_by_running_it_again() {
         let dir = tempfile::tempdir().unwrap();
-        deposit_snapshot_files(dir.path(), &[("stdlib.txt".to_string(), "a b\n".to_string())])
-            .unwrap();
-        // A typo must be reported, not silently do nothing.
-        let err = remove_snapshot_files(dir.path(), &["stdlb.txt".to_string()]).unwrap_err();
-        assert!(err.to_string().contains("no deposited pin file named"), "got: {err}");
-        // ...and nothing is removed on the way to the error.
-        assert!(dir.path().join("snapshots/stdlib.txt").is_file());
+        let pins = |n: &str| (n.to_string(), format!("{n} abc\n"));
+        deposit_snapshot_files(dir.path(), &[pins("a.txt"), pins("b.txt"), pins("c.txt")]).unwrap();
+        let names = vec!["a.txt".to_string(), "b.txt".to_string()];
+        crate::config::write_config(&removal_path(dir.path()), &names).unwrap();
+        std::fs::remove_file(dir.path().join("snapshots/a.txt")).unwrap();
+        assert_eq!(removal_pending(dir.path()), Some(names.clone()));
+        require_deposited(dir.path(), &names).unwrap();
+        remove_snapshot_files(dir.path(), &names).unwrap();
+        assert_eq!(deposited_snapshot_names(dir.path()), vec!["c.txt".to_string()]);
+        assert_eq!(removal_pending(dir.path()), None);
+        assert!(require_deposited(dir.path(), &names).is_err());
+
+        // A file deposited again leaves the removal that was stopped.
+        crate::config::write_config(&removal_path(dir.path()), &names).unwrap();
+        deposit_snapshot_files(dir.path(), &[pins("a.txt")]).unwrap();
+        assert_eq!(removal_pending(dir.path()), Some(vec!["b.txt".to_string()]));
+        remove_snapshot_files(dir.path(), &["c.txt".to_string()]).unwrap();
+        assert_eq!(deposited_snapshot_names(dir.path()), vec!["a.txt".to_string()]);
     }
 
     #[test]
